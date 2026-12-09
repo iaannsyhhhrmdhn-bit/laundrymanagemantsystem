@@ -326,10 +326,69 @@ $flashes = get_flashes();
         </form>
       <?php endif; ?>
 
+      <div class="text-center">
+        <button type="button" id="open-forgot-modal"
+                class="text-sm font-medium text-blue-600 hover:text-blue-700 hover:underline focus:outline-none">
+          Lupa kata sandi?
+        </button>
+      </div>
+
       <p class="text-xs text-slate-500 text-center">
         Akses Tukang Gosok / Pegawai tidak dapat membuka laporan keuangan maupun data pelanggan.
       </p>
     </div>
   </div>
+
+  <!-- Modal Panduan Reset Kata Sandi -->
+  <div id="forgot-password-modal" class="hidden fixed inset-0 z-50 items-center justify-center p-4 bg-slate-900/50" role="dialog" aria-modal="true" aria-labelledby="forgot-title">
+    <div class="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h3 id="forgot-title" class="font-display text-base font-bold text-slate-900">Lupa Kata Sandi Kepala Toko?</h3>
+          <p class="text-xs text-slate-500 mt-0.5">Panduan pemulihan akses pemilik toko</p>
+        </div>
+        <button type="button" id="close-forgot-x" aria-label="Tutup jendela"
+                class="px-2 py-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 text-sm">&times;</button>
+      </div>
+      <?php if ($needsSetup): ?>
+        <p class="text-sm text-slate-600 leading-relaxed">
+          Kata sandi Kepala Toko belum dibuat. Silakan isi formulir pembuatan akun Kepala Toko di halaman ini.
+        </p>
+      <?php else: ?>
+        <div class="space-y-2.5 text-sm text-slate-600 leading-relaxed">
+          <p>Demi keamanan data, reset sandi tidak dapat dilakukan langsung dari halaman login. Pemilik toko dapat mengatur ulang melalui database lokal:</p>
+          <ol class="list-decimal list-inside space-y-1.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3.5 leading-relaxed">
+            <li>Buka <span class="font-semibold">phpMyAdmin</span> di XAMPP / Laragon Anda.</li>
+            <li>Pilih database laundry, lalu buka tabel <span class="font-mono font-semibold text-blue-700">users</span>.</li>
+            <li>Hapus baris dengan peran <span class="font-mono font-semibold">kepala_toko</span> (data pelanggan, pesanan, dan laporan tetap aman).</li>
+            <li>Muat ulang halaman <span class="font-mono font-semibold">login.php</span> untuk membuat kata sandi baru.</li>
+          </ol>
+        </div>
+      <?php endif; ?>
+      <div class="flex justify-end pt-1">
+        <button type="button" id="close-forgot-btn"
+                class="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors">
+          Mengerti
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var modal = document.getElementById('forgot-password-modal');
+      var openBtn = document.getElementById('open-forgot-modal');
+      var closeX = document.getElementById('close-forgot-x');
+      var closeBtn = document.getElementById('close-forgot-btn');
+      if (!modal || !openBtn) return;
+      function openModal() { modal.classList.remove('hidden'); modal.classList.add('flex'); }
+      function closeModal() { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+      openBtn.addEventListener('click', openModal);
+      if (closeX) closeX.addEventListener('click', closeModal);
+      if (closeBtn) closeBtn.addEventListener('click', closeModal);
+      modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+    })();
+  </script>
 </body>
 </html>

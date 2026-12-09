@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   UserCheck,
   WashingMachine,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../services/api';
 import type { User } from '../types/laundry';
@@ -18,7 +19,9 @@ interface LoginPageProps {
 
 export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [adminPasswordConfigured, setAdminPasswordConfigured] = useState<boolean | null>(null);
+  const [managedByEnv, setManagedByEnv] = useState(false);
   const [showAdminForm, setShowAdminForm] = useState(false);
+  const [showForgotModal, setShowForgotModal] = useState(false);
 
   const [identifier, setIdentifier] = useState('kepalatoko');
   const [password, setPassword] = useState('');
@@ -38,6 +41,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
       .then((res) => {
         if (active) {
           setAdminPasswordConfigured(res.adminPasswordConfigured);
+          setManagedByEnv(res.managedByEnv);
         }
       })
       .catch(() => {
@@ -49,6 +53,15 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!showForgotModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowForgotModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showForgotModal]);
 
   const handleOpenAdminLogin = () => {
     setError('');
@@ -421,12 +434,114 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
             )}
           </form>
 
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={() => setShowForgotModal(true)}
+              className="text-sm font-medium text-blue-600 hover:text-blue-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
+            >
+              Lupa kata sandi?
+            </button>
+          </div>
+
           <p className="text-xs text-slate-500 text-center">
             Akses Tukang Gosok / Pegawai tidak dapat membuka laporan keuangan maupun mengubah data
             pelanggan.
           </p>
         </div>
       </div>
+
+      {/* Modal Panduan Reset Kata Sandi Kepala Toko */}
+      {showForgotModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="forgot-password-title"
+          onClick={() => setShowForgotModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4 text-blue-600" />
+                </div>
+                <div>
+                  <h3
+                    id="forgot-password-title"
+                    className="font-display text-base font-bold text-slate-900"
+                  >
+                    Lupa Kata Sandi Kepala Toko?
+                  </h3>
+                  <p className="text-xs text-slate-500">Panduan pemulihan akses pemilik toko</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForgotModal(false)}
+                aria-label="Tutup jendela"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {needsSetup ? (
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Kata sandi Kepala Toko belum dibuat. Anda bisa langsung menentukan kata sandi baru
+                melalui formulir{' '}
+                <span className="font-semibold text-slate-800">
+                  Buat Kata Sandi Kepala Toko
+                </span>{' '}
+                di halaman login.
+              </p>
+            ) : (
+              <div className="space-y-3 text-sm text-slate-600 leading-relaxed">
+                <p>
+                  Demi keamanan data pelanggan dan laporan keuangan, kata sandi tidak dapat direset
+                  langsung dari halaman ini. Hanya pemilik aplikasi yang dapat menggantinya:
+                </p>
+                <ol className="list-decimal list-inside space-y-1.5 text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs leading-relaxed">
+                  <li>
+                    Buka menu <span className="font-semibold">Settings → Secrets</span> pada
+                    pengaturan proyek Anda.
+                  </li>
+                  <li>
+                    {managedByEnv ? 'Perbarui' : 'Tambahkan'} variabel bernama{' '}
+                    <span className="font-mono font-semibold text-blue-700">ADMIN_PASSWORD</span>{' '}
+                    dengan kata sandi baru pilihan Anda.
+                  </li>
+                  <li>
+                    Muat ulang atau jalankan ulang aplikasi, lalu masuk kembali menggunakan username{' '}
+                    <span className="font-mono font-semibold">kepalatoko</span> dan kata sandi baru
+                    tersebut.
+                  </li>
+                </ol>
+                <p className="text-xs text-slate-500">
+                  Untuk Tukang Gosok / Pegawai, tidak diperlukan kata sandi — cukup klik tombol{' '}
+                  <span className="font-medium text-slate-700">
+                    Masuk sebagai Tukang Gosok / Pegawai
+                  </span>
+                  .
+                </p>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowForgotModal(false)}
+                className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
