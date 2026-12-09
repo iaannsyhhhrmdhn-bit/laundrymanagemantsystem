@@ -113,17 +113,19 @@ export default function App() {
 
   const loadNotifications = useCallback(() => {
     if (!token) return;
-    apiFetch<{ notifications: NotificationItem[] }>('/api/notifications', token)
+    apiFetch<{ notifications: NotificationItem[] }>('/api/notifications', token, {
+      silentAuthError: true,
+    })
       .then((res) => setNotifications(res.notifications))
       .catch(() => {});
   }, [token]);
 
   useEffect(() => {
     if (!token) return;
-    // Slight stagger avoids spawning a second concurrent serverless instance right after login
+    // Run after the primary page request so serverless runtimes reuse the same warm container
     const timer = setTimeout(() => {
       loadNotifications();
-    }, 250);
+    }, 600);
     return () => clearTimeout(timer);
   }, [token, loadNotifications, refreshTick]);
 
@@ -138,36 +140,38 @@ export default function App() {
   }, []);
 
   const handlingUnauthRef = useRef(false);
-  const staffReauthAttemptedRef = useRef(false);
+  const staffReauthCountRef = useRef(0);
   useEffect(() => {
     if (!token) {
       handlingUnauthRef.current = false;
-      staffReauthAttemptedRef.current = false;
+      staffReauthCountRef.current = 0;
       return;
     }
     const onUnauthorized = (ev: Event) => {
       if (handlingUnauthRef.current) return;
       handlingUnauthRef.current = true;
 
-      // Passwordless pegawai session can recover once automatically on serverless cold start
-      if (user?.role === 'pegawai' && !staffReauthAttemptedRef.current) {
-        staffReauthAttemptedRef.current = true;
-        apiFetch<{ token: string; user: User }>('/api/auth/staff-login', null, {
-          method: 'POST',
-        })
-          .then((res) => {
-            setToken(res.token);
-            setUser(res.user);
-            setRefreshTick((t) => t + 1);
-            handlingUnauthRef.current = false;
+      // Passwordless pegawai session can recover automatically on serverless cold start
+      if (user?.role === 'pegawai' && staffReauthCountRef.current < 2) {
+        staffReauthCountRef.current += 1;
+        setTimeout(() => {
+          apiFetch<{ token: string; user: User }>('/api/auth/staff-login', null, {
+            method: 'POST',
           })
-          .catch(() => {
-            setToken(null);
-            setUser(null);
-            setNotifOpen(false);
-            setSelectedOrderId(null);
-            addToast('error', 'Koneksi sesi terputus. Silakan masuk kembali.');
-          });
+            .then((res) => {
+              setToken(res.token);
+              setUser(res.user);
+              setRefreshTick((t) => t + 1);
+              handlingUnauthRef.current = false;
+            })
+            .catch(() => {
+              setToken(null);
+              setUser(null);
+              setNotifOpen(false);
+              setSelectedOrderId(null);
+              addToast('error', 'Koneksi sesi terputus. Silakan masuk kembali.');
+            });
+        }, 300);
         return;
       }
 

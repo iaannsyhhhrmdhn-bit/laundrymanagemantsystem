@@ -4,14 +4,19 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface ApiFetchOptions extends RequestInit {
+  silentAuthError?: boolean;
+}
+
 export async function apiFetch<T>(
   url: string,
   token: string | null,
-  options: RequestInit = {}
+  options: ApiFetchOptions = {}
 ): Promise<T> {
+  const { silentAuthError = false, ...fetchOptions } = options;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> | undefined),
+    ...(fetchOptions.headers as Record<string, string> | undefined),
   };
 
   if (token) {
@@ -27,7 +32,7 @@ export async function apiFetch<T>(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       res = await fetch(url, {
-        ...options,
+        ...fetchOptions,
         headers,
       });
       if (attempt < maxAttempts && TRANSIENT_STATUS_CODES.has(res.status)) {
@@ -57,7 +62,7 @@ export async function apiFetch<T>(
 
   if (!res.ok) {
     const serverMsg = typeof data.error === 'string' && data.error.trim() ? data.error : '';
-    if (res.status === 401 && token && typeof window !== 'undefined') {
+    if (res.status === 401 && token && !silentAuthError && typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('laundry:unauthorized', {
           detail: serverMsg || 'Sesi perlu diperbarui. Silakan masuk kembali.',
