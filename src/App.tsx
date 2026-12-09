@@ -127,6 +127,26 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const handlingUnauthRef = useRef(false);
+  useEffect(() => {
+    if (!token) {
+      handlingUnauthRef.current = false;
+      return;
+    }
+    const onUnauthorized = (ev: Event) => {
+      if (handlingUnauthRef.current) return;
+      handlingUnauthRef.current = true;
+      const custom = ev as CustomEvent<string>;
+      setToken(null);
+      setUser(null);
+      setNotifOpen(false);
+      setSelectedOrderId(null);
+      addToast('error', custom.detail || 'Silakan masuk kembali.');
+    };
+    window.addEventListener('laundry:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('laundry:unauthorized', onUnauthorized);
+  }, [token, addToast]);
+
   const handleLoginSuccess = (newToken: string, newUser: User) => {
     setToken(newToken);
     setUser(newUser);

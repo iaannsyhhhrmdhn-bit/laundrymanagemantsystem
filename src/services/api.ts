@@ -56,8 +56,16 @@ export async function apiFetch<T>(
   const data = isJson ? ((await res.json().catch(() => ({}))) as { error?: string }) : {};
 
   if (!res.ok) {
-    if (typeof data.error === 'string' && data.error.trim()) {
-      throw new Error(data.error);
+    const serverMsg = typeof data.error === 'string' && data.error.trim() ? data.error : '';
+    if (res.status === 401 && token && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('laundry:unauthorized', {
+          detail: serverMsg || 'Sesi perlu diperbarui. Silakan masuk kembali.',
+        })
+      );
+    }
+    if (serverMsg) {
+      throw new Error(serverMsg);
     }
     if (res.status === 404) {
       throw new Error(

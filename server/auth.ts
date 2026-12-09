@@ -16,7 +16,7 @@ export interface AuthTokenPayload {
   email: string;
   role: UserRole;
   avatar_url: string;
-  exp: number;
+  exp: number | null;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -39,7 +39,8 @@ function base64UrlDecode(input: string): string {
 export function signAuthToken(user: Omit<AuthTokenPayload, 'exp'>): string {
   const payload: AuthTokenPayload = {
     ...user,
-    exp: Date.now() + 1000 * 60 * 60 * 12, // 12 hours
+    // Kepala Toko session has no time limit (remains active until manual logout or server secret rotation)
+    exp: user.role === 'kepala_toko' ? null : Date.now() + 1000 * 60 * 60 * 12,
   };
   const encodedPayload = base64UrlEncode(JSON.stringify(payload));
   const signature = base64UrlEncode(
@@ -65,7 +66,13 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
     }
 
     const decoded = JSON.parse(base64UrlDecode(encodedPayload)) as AuthTokenPayload;
-    if (!decoded || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) {
+    if (!decoded || (decoded.role !== 'kepala_toko' && decoded.role !== 'pegawai')) {
+      return null;
+    }
+    if (decoded.exp === null) {
+      return decoded.role === 'kepala_toko' ? decoded : null;
+    }
+    if (typeof decoded.exp !== 'number' || decoded.exp < Date.now()) {
       return null;
     }
     return decoded;
@@ -84,7 +91,9 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   const token = authHeader.slice(7).trim();
   const payload = verifyAuthToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Sesi telah berakhir. Silakan masuk kembali.' });
+    res.status(401).json({
+      error: 'Sesi tidak lagi cocok (server baru dimulai ulang). Silakan masuk kembali.',
+    });
     return;
   }
 

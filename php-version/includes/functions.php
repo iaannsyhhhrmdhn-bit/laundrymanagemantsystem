@@ -18,8 +18,11 @@ function start_secure_session(): void
         (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
     );
 
+    // Cegah sesi lokal cepat habis akibat default gc_maxlifetime 24 menit di PHP
+    @ini_set('session.gc_maxlifetime', '2592000');
+
     session_set_cookie_params([
-        'lifetime' => 0,
+        'lifetime' => 2592000,
         'path'     => '/',
         'domain'   => '',
         'secure'   => $isHttps,
