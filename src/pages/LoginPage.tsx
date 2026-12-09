@@ -44,9 +44,14 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
           setManagedByEnv(res.managedByEnv);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (active) {
           setAdminPasswordConfigured(true);
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Tidak dapat terhubung ke server API. Silakan muat ulang halaman.'
+          );
         }
       });
     return () => {
@@ -506,8 +511,9 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
                 </p>
                 <ol className="list-decimal list-inside space-y-1.5 text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs leading-relaxed">
                   <li>
-                    Buka menu <span className="font-semibold">Settings → Secrets</span> pada
-                    pengaturan proyek Anda.
+                    Buka menu <span className="font-semibold">Settings → Secrets</span> (atau di
+                    Vercel: <span className="font-semibold">Settings → Environment Variables</span>
+                    ).
                   </li>
                   <li>
                     {managedByEnv ? 'Perbarui' : 'Tambahkan'} variabel bernama{' '}
@@ -515,7 +521,8 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
                     dengan kata sandi baru pilihan Anda.
                   </li>
                   <li>
-                    Muat ulang atau jalankan ulang aplikasi, lalu masuk kembali menggunakan username{' '}
+                    Jalankan ulang / <span className="font-semibold">Redeploy</span> aplikasi, lalu
+                    masuk kembali menggunakan username{' '}
                     <span className="font-mono font-semibold">kepalatoko</span> dan kata sandi baru
                     tersebut.
                   </li>

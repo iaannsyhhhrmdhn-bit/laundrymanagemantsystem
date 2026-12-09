@@ -1,8 +1,13 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { UserRole } from './db.ts';
+import type { UserRole } from './db';
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSessionSecret(): string {
+  const configured = (process.env.SESSION_SECRET || '').trim();
+  return configured.length > 0 ? configured : EPHEMERAL_SESSION_SECRET;
+}
 
 export interface AuthTokenPayload {
   id: number;
@@ -38,7 +43,7 @@ export function signAuthToken(user: Omit<AuthTokenPayload, 'exp'>): string {
   };
   const encodedPayload = base64UrlEncode(JSON.stringify(payload));
   const signature = base64UrlEncode(
-    crypto.createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest()
+    crypto.createHmac('sha256', getSessionSecret()).update(encodedPayload).digest()
   );
   return `${encodedPayload}.${signature}`;
 }
@@ -50,7 +55,7 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
     const [encodedPayload, signature] = parts;
 
     const expectedSig = base64UrlEncode(
-      crypto.createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest()
+      crypto.createHmac('sha256', getSessionSecret()).update(encodedPayload).digest()
     );
 
     const sigBuf = Buffer.from(signature);

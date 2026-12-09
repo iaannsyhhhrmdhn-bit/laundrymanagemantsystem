@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import Database from 'better-sqlite3';
 
 export type UserRole = 'kepala_toko' | 'pegawai';
 export type OrderStatus = 'Cuci' | 'Gosok' | 'Selesai';
@@ -20,16 +20,286 @@ export interface DbUser {
   created_at: string;
 }
 
-const dataDir = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+export interface RunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
 }
 
-const dbPath = path.join(dataDir, 'laundry.db');
-export const db = new Database(dbPath);
+export interface SyncStatement {
+  get: (...params: unknown[]) => unknown;
+  all: (...params: unknown[]) => unknown[];
+  run: (...params: unknown[]) => RunResult;
+}
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+export interface SyncDatabase {
+  prepare: (sql: string) => SyncStatement;
+  exec: (sql: string) => void;
+  pragma: (pragmaSql: string) => void;
+  transaction: <T>(fn: () => T) => () => T;
+}
+
+interface SqlJsStatement {
+  bind: (params?: unknown[]) => boolean;
+  step: () => boolean;
+  getAsObject: () => Record<string, unknown>;
+  run: (params?: unknown[]) => void;
+  free: () => boolean;
+}
+
+interface SqlJsDatabase {
+  prepare: (sql: string) => SqlJsStatement;
+  run: (sql: string, params?: unknown[]) => SqlJsDatabase;
+  exec: (sql: string) => Array<{ columns: string[]; values: unknown[][] }>;
+  getRowsModified: () => number;
+  export: () => Uint8Array;
+}
+
+interface SqlJsModule {
+  Database: new (data?: ArrayLike<number> | Buffer) => SqlJsDatabase;
+}
+
+const isServerlessRuntime = Boolean(
+  process.env.VERCEL ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.NOW_REGION
+);
+
+function resolveDatabasePath(): string {
+  if (isServerlessRuntime) {
+    const tmpDir = '/tmp/laundry-data';
+    try {
+      if (!fs.existsSync(tmpDir)) {
+        fs.mkdirSync(tmpDir, { recursive: true });
+      }
+    } catch {
+      // Fallback to in-memory if /tmp cannot be created
+    }
+    return path.join(tmpDir, 'laundry.db');
+  }
+
+  const dataDir = path.resolve(process.cwd(), 'data');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  return path.join(dataDir, 'laundry.db');
+}
+
+function normalizeSqlParams(params: unknown[]): unknown[] {
+  return params.map((value) => {
+    if (value === undefined) return null;
+    if (typeof value === 'bigint') return Number(value);
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    return value;
+  });
+}
+
+function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase {
+  let txDepth = 0;
+
+  const persistToDisk = () => {
+    if (txDepth > 0) return;
+    try {
+      const dir = path.dirname(dbPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const data = rawDb.export();
+      fs.writeFileSync(dbPath, Buffer.from(data));
+    } catch {
+      // Ignore write failures on strictly read-only environments; keep in-memory state active
+    }
+  };
+
+  return {
+    prepare(sql: string): SyncStatement {
+      return {
+        get(...params: unknown[]): unknown {
+          const stmt = rawDb.prepare(sql);
+          try {
+            const bound = normalizeSqlParams(params);
+            if (bound.length > 0) {
+              stmt.bind(bound);
+            }
+            if (!stmt.step()) {
+              return undefined;
+            }
+            return stmt.getAsObject();
+          } finally {
+            stmt.free();
+          }
+        },
+        all(...params: unknown[]): unknown[] {
+          const stmt = rawDb.prepare(sql);
+          try {
+            const bound = normalizeSqlParams(params);
+            if (bound.length > 0) {
+              stmt.bind(bound);
+            }
+            const rows: unknown[] = [];
+            while (stmt.step()) {
+              rows.push(stmt.getAsObject());
+            }
+            return rows;
+          } finally {
+            stmt.free();
+          }
+        },
+        run(...params: unknown[]): RunResult {
+          const stmt = rawDb.prepare(sql);
+          try {
+            const bound = normalizeSqlParams(params);
+            if (bound.length > 0) {
+              stmt.run(bound);
+            } else {
+              stmt.run();
+            }
+          } finally {
+            stmt.free();
+          }
+          const changes = rawDb.getRowsModified();
+          const idRes = rawDb.exec('SELECT last_insert_rowid() AS id');
+          const lastInsertRowid =
+            idRes.length > 0 && idRes[0].values.length > 0
+              ? Number(idRes[0].values[0][0])
+              : 0;
+          persistToDisk();
+          return { changes, lastInsertRowid };
+        },
+      };
+    },
+    exec(sql: string): void {
+      rawDb.exec(sql);
+      persistToDisk();
+    },
+    pragma(pragmaSql: string): void {
+      const trimmed = pragmaSql.trim();
+      if (/^journal_mode\s*=/i.test(trimmed)) {
+        // WAL mode is not needed for in-memory/exported sql.js databases
+        return;
+      }
+      rawDb.exec(`PRAGMA ${trimmed};`);
+    },
+    transaction<T>(fn: () => T): () => T {
+      return () => {
+        const isOuter = txDepth === 0;
+        if (isOuter) {
+          rawDb.exec('BEGIN IMMEDIATE;');
+        }
+        txDepth += 1;
+        try {
+          const result = fn();
+          txDepth -= 1;
+          if (isOuter) {
+            rawDb.exec('COMMIT;');
+            persistToDisk();
+          }
+          return result;
+        } catch (err) {
+          txDepth -= 1;
+          if (isOuter) {
+            try {
+              rawDb.exec('ROLLBACK;');
+            } catch {
+              // Ignore rollback error if transaction already aborted
+            }
+          }
+          throw err;
+        }
+      };
+    },
+  };
+}
+
+let activeDb: SyncDatabase | null = null;
+let initPromise: Promise<void> | null = null;
+let schemaInitialized = false;
+let activeDriver: 'better-sqlite3' | 'sql.js' = 'sql.js';
+
+export function getActiveDbDriver(): 'better-sqlite3' | 'sql.js' {
+  return activeDriver;
+}
+
+export function isEphemeralStorage(): boolean {
+  return isServerlessRuntime;
+}
+
+export const db: SyncDatabase = new Proxy({} as SyncDatabase, {
+  get(_target, prop: keyof SyncDatabase) {
+    if (!activeDb) {
+      throw new Error('Database belum diinisialisasi. Panggil ensureDatabaseReady() terlebih dahulu.');
+    }
+    const value = activeDb[prop];
+    return typeof value === 'function' ? value.bind(activeDb) : value;
+  },
+});
+
+export async function ensureDatabaseReady(): Promise<void> {
+  if (activeDb && schemaInitialized) {
+    return;
+  }
+  if (initPromise) {
+    return initPromise;
+  }
+
+  initPromise = (async () => {
+    const dbPath = resolveDatabasePath();
+
+    if (!isServerlessRuntime) {
+      try {
+        const require = createRequire(import.meta.url);
+        const BetterSqlite3 = require('better-sqlite3') as new (
+          filename: string
+        ) => SyncDatabase;
+        const nativeDb = new BetterSqlite3(dbPath);
+        nativeDb.pragma('journal_mode = WAL');
+        nativeDb.pragma('foreign_keys = ON');
+        activeDb = nativeDb;
+        activeDriver = 'better-sqlite3';
+      } catch (err) {
+        console.warn(
+          'Native better-sqlite3 tidak tersedia, beralih otomatis ke sql.js:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    if (!activeDb) {
+      // Single-file embedded WebAssembly build: no native bindings or external .wasm file needed
+      // @ts-expect-error -- sql.js inline wasm build does not ship dedicated TS declarations
+      const sqlMod = await import('sql.js/dist/sql-wasm-inline.js');
+      const initSqlJs = (sqlMod.default ?? sqlMod) as () => Promise<SqlJsModule>;
+      const SQL = await initSqlJs();
+
+      let existingBytes: Buffer | undefined;
+      try {
+        if (fs.existsSync(dbPath)) {
+          existingBytes = fs.readFileSync(dbPath);
+        }
+      } catch {
+        existingBytes = undefined;
+      }
+
+      const rawDb =
+        existingBytes && existingBytes.length > 0
+          ? new SQL.Database(existingBytes)
+          : new SQL.Database();
+      const adapter = createSqlJsAdapter(rawDb, dbPath);
+      adapter.pragma('foreign_keys = ON');
+      activeDb = adapter;
+      activeDriver = 'sql.js';
+    }
+
+    if (!schemaInitialized) {
+      initializeDatabase();
+      schemaInitialized = true;
+    }
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
+
+  return initPromise;
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -185,7 +455,7 @@ export function initializeDatabase(): void {
   }
 
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-  if (userCount.count === 0) {
+  if (Number(userCount.count) === 0) {
     seedInitialData();
   }
 }
@@ -294,7 +564,6 @@ function seedInitialData(): void {
       payStatus: PaymentStatus;
       notes: string;
     }> = [
-      // Today's orders (rich mix of Cuci, Gosok, Selesai)
       {
         dayOffset: 0, hour: 8, min: 15, seq: '001',
         custIdx: 0, svcIdx: 0, weight: 5.5, status: 'Selesai',
@@ -325,7 +594,6 @@ function seedInitialData(): void {
         payMethod: 'Tunai', payStatus: 'Lunas',
         notes: 'Setrika lipat rapi untuk perjalanan dinas',
       },
-      // Yesterday
       {
         dayOffset: -1, hour: 9, min: 30, seq: '001',
         custIdx: 5, svcIdx: 0, weight: 6.0, status: 'Selesai',
@@ -344,7 +612,6 @@ function seedInitialData(): void {
         payMethod: 'Transfer Bank', payStatus: 'Lunas',
         notes: 'Sprei dan handuk hotel',
       },
-      // Earlier this week (-2 to -6 days)
       {
         dayOffset: -2, hour: 10, min: 20, seq: '001',
         custIdx: 0, svcIdx: 0, weight: 4.8, status: 'Selesai',
@@ -375,7 +642,6 @@ function seedInitialData(): void {
         custIdx: 5, svcIdx: 2, weight: 7.5, status: 'Selesai',
         payMethod: 'Tunai', payStatus: 'Lunas', notes: '',
       },
-      // Earlier this month & past months for monthly/yearly financial chart
       {
         dayOffset: -12, hour: 9, min: 0, seq: '001',
         custIdx: 6, svcIdx: 0, weight: 10.0, status: 'Selesai',
@@ -439,7 +705,6 @@ function seedInitialData(): void {
         kepalaId
       );
 
-      // Build realistic status_history timeline
       insertHistory.run(
         orderId,
         null,
@@ -475,7 +740,6 @@ function seedInitialData(): void {
       }
     }
 
-    // Seed realistic operational expenses
     const insertExpense = db.prepare(`
       INSERT INTO expenses (title, category, amount, expense_date, notes, recorded_by)
       VALUES (?, ?, ?, ?, ?, ?)
