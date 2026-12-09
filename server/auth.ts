@@ -1,12 +1,56 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { UserRole } from './db.js';
+import {
+  getClaimedAdminPasswordHash,
+  isEphemeralStorage,
+  type UserRole,
+} from './db.js';
 
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
-function getSessionSecret(): string {
+function deriveSigningKey(secretMaterial: string, salt: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secretMaterial, 'utf8'),
+      Buffer.from(salt, 'utf8'),
+      Buffer.from('laundry-session-signing-v1', 'utf8'),
+      32
+    )
+  );
+}
+
+function hasStableEnvSecret(): boolean {
+  return Boolean(
+    (process.env.SESSION_SECRET || '').trim() ||
+      (process.env.ADMIN_PASSWORD || '').trim()
+  );
+}
+
+function getSessionSecret(): string | Buffer {
+  // 1. Explicit SESSION_SECRET env var (highest priority)
   const configured = (process.env.SESSION_SECRET || '').trim();
-  return configured.length > 0 ? configured : EPHEMERAL_SESSION_SECRET;
+  if (configured.length > 0) {
+    return configured;
+  }
+
+  // 2. Domain-separated HKDF key from server-only ADMIN_PASSWORD env var
+  //    Ensures identical token verification across all concurrent Vercel / Cloud Run instances
+  const adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
+  if (adminPassword.length > 0) {
+    const scope = `${process.env.VERCEL_PROJECT_ID || 'default'}:${process.env.VERCEL_ENV || 'runtime'}`;
+    return deriveSigningKey(adminPassword, `env:${scope}`);
+  }
+
+  // 3. Domain-separated HKDF key from server-side scrypt hash (640-bit entropy inside SQLite)
+  //    Keeps Kepala Toko logged in smoothly across restarts on persistent servers
+  const claimedHash = getClaimedAdminPasswordHash();
+  if (claimedHash) {
+    return deriveSigningKey(claimedHash, 'db:kepala_toko');
+  }
+
+  // 4. First-run fallback before any secret or password exists
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 export interface AuthTokenPayload {
@@ -39,7 +83,7 @@ function base64UrlDecode(input: string): string {
 export function signAuthToken(user: Omit<AuthTokenPayload, 'exp'>): string {
   const payload: AuthTokenPayload = {
     ...user,
-    // Kepala Toko session has no time limit (remains active until manual logout or server secret rotation)
+    // Kepala Toko session has no time limit (remains active until manual logout or password/secret rotation)
     exp: user.role === 'kepala_toko' ? null : Date.now() + 1000 * 60 * 60 * 12,
   };
   const encodedPayload = base64UrlEncode(JSON.stringify(payload));
@@ -91,9 +135,11 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   const token = authHeader.slice(7).trim();
   const payload = verifyAuthToken(token);
   if (!payload) {
-    res.status(401).json({
-      error: 'Sesi tidak lagi cocok (server baru dimulai ulang). Silakan masuk kembali.',
-    });
+    const message =
+      isEphemeralStorage() && !hasStableEnvSecret()
+        ? 'Sesi terputus karena server berpindah instance. Tambahkan ADMIN_PASSWORD atau SESSION_SECRET di Environment Variables Vercel lalu Redeploy.'
+        : 'Sesi perlu diperbarui karena server baru dimulai ulang. Silakan masuk kembali.';
+    res.status(401).json({ error: message });
     return;
   }
 

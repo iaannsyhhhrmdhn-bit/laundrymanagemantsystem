@@ -223,6 +223,35 @@ export function isEphemeralStorage(): boolean {
   return isServerlessRuntime;
 }
 
+export function isDatabaseReady(): boolean {
+  return Boolean(activeDb && schemaInitialized);
+}
+
+export function getClaimedAdminPasswordHash(): string | null {
+  if (!activeDb || !schemaInitialized) {
+    return null;
+  }
+  try {
+    const row = activeDb
+      .prepare(
+        `SELECT password_hash, password_claimed FROM users WHERE role = 'kepala_toko' ORDER BY id ASC LIMIT 1`
+      )
+      .get() as { password_hash?: string; password_claimed?: number } | undefined;
+
+    if (
+      row &&
+      Number(row.password_claimed) === 1 &&
+      typeof row.password_hash === 'string' &&
+      row.password_hash.includes(':')
+    ) {
+      return row.password_hash;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export const db: SyncDatabase = new Proxy({} as SyncDatabase, {
   get(_target, prop: keyof SyncDatabase) {
     if (!activeDb) {

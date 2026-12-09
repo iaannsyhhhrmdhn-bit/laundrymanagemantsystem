@@ -97,7 +97,12 @@ export default function App() {
 
   const addToast = useCallback((type: 'success' | 'error', message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev, { id, type, message }]);
+    setToasts((prev) => {
+      if (prev.some((t) => t.type === type && t.message === message)) {
+        return prev;
+      }
+      return [...prev, { id, type, message }];
+    });
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
@@ -114,8 +119,13 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
-    loadNotifications();
-  }, [loadNotifications, refreshTick]);
+    if (!token) return;
+    // Slight stagger avoids spawning a second concurrent serverless instance right after login
+    const timer = setTimeout(() => {
+      loadNotifications();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [token, loadNotifications, refreshTick]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -128,14 +138,39 @@ export default function App() {
   }, []);
 
   const handlingUnauthRef = useRef(false);
+  const staffReauthAttemptedRef = useRef(false);
   useEffect(() => {
     if (!token) {
       handlingUnauthRef.current = false;
+      staffReauthAttemptedRef.current = false;
       return;
     }
     const onUnauthorized = (ev: Event) => {
       if (handlingUnauthRef.current) return;
       handlingUnauthRef.current = true;
+
+      // Passwordless pegawai session can recover once automatically on serverless cold start
+      if (user?.role === 'pegawai' && !staffReauthAttemptedRef.current) {
+        staffReauthAttemptedRef.current = true;
+        apiFetch<{ token: string; user: User }>('/api/auth/staff-login', null, {
+          method: 'POST',
+        })
+          .then((res) => {
+            setToken(res.token);
+            setUser(res.user);
+            setRefreshTick((t) => t + 1);
+            handlingUnauthRef.current = false;
+          })
+          .catch(() => {
+            setToken(null);
+            setUser(null);
+            setNotifOpen(false);
+            setSelectedOrderId(null);
+            addToast('error', 'Koneksi sesi terputus. Silakan masuk kembali.');
+          });
+        return;
+      }
+
       const custom = ev as CustomEvent<string>;
       setToken(null);
       setUser(null);
@@ -145,7 +180,7 @@ export default function App() {
     };
     window.addEventListener('laundry:unauthorized', onUnauthorized);
     return () => window.removeEventListener('laundry:unauthorized', onUnauthorized);
-  }, [token, addToast]);
+  }, [token, user?.role, addToast]);
 
   const handleLoginSuccess = (newToken: string, newUser: User) => {
     setToken(newToken);
