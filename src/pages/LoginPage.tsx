@@ -31,9 +31,34 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [loading, setLoading] = useState(false);
   const [staffLoading, setStaffLoading] = useState(false);
   const [error, setError] = useState('');
+  const [statusLoadFailed, setStatusLoadFailed] = useState(false);
   const [imgError, setImgError] = useState(false);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
+
+  const fetchAuthStatus = () => {
+    setStatusLoadFailed(false);
+    setError('');
+    setAdminPasswordConfigured(null);
+    return apiFetch<{ adminPasswordConfigured: boolean; managedByEnv: boolean }>(
+      '/api/auth/status',
+      null
+    )
+      .then((res) => {
+        setAdminPasswordConfigured(res.adminPasswordConfigured);
+        setManagedByEnv(res.managedByEnv);
+        setStatusLoadFailed(false);
+      })
+      .catch((err) => {
+        setAdminPasswordConfigured(true);
+        setStatusLoadFailed(true);
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Tidak dapat terhubung ke server API. Silakan muat ulang halaman.'
+        );
+      });
+  };
 
   useEffect(() => {
     let active = true;
@@ -42,11 +67,13 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
         if (active) {
           setAdminPasswordConfigured(res.adminPasswordConfigured);
           setManagedByEnv(res.managedByEnv);
+          setStatusLoadFailed(false);
         }
       })
       .catch((err) => {
         if (active) {
           setAdminPasswordConfigured(true);
+          setStatusLoadFailed(true);
           setError(
             err instanceof Error
               ? err.message
@@ -214,11 +241,22 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
 
           {error && (
             <div
-              className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm"
+              className="flex items-start justify-between gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm"
               role="alert"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              <span>{error}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{error}</span>
+              </div>
+              {statusLoadFailed && (
+                <button
+                  type="button"
+                  onClick={() => fetchAuthStatus()}
+                  className="shrink-0 text-xs font-semibold text-rose-700 hover:text-rose-900 underline whitespace-nowrap"
+                >
+                  Coba lagi
+                </button>
+              )}
             </div>
           )}
 

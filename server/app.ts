@@ -11,13 +11,13 @@ import {
   type DbUser,
   type OrderStatus,
   type PaymentStatus,
-} from './db';
+} from './db.js';
 import {
   requireAuth,
   requireRole,
   signAuthToken,
   type AuthenticatedRequest,
-} from './auth';
+} from './auth.js';
 
 export const app = express();
 app.set('trust proxy', 1);

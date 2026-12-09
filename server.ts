@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
-import { app } from './server/app';
-import { ensureDatabaseReady, getActiveDbDriver } from './server/db';
+import { app } from './server/app.js';
+import { ensureDatabaseReady, getActiveDbDriver } from './server/db.js';
 
 async function startServer() {
   await ensureDatabaseReady();

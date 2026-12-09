@@ -247,7 +247,8 @@ export async function ensureDatabaseReady(): Promise<void> {
     if (!isServerlessRuntime) {
       try {
         const require = createRequire(import.meta.url);
-        const BetterSqlite3 = require('better-sqlite3') as new (
+        const nativePkg = ['better', 'sqlite3'].join('-');
+        const BetterSqlite3 = require(nativePkg) as new (
           filename: string
         ) => SyncDatabase;
         const nativeDb = new BetterSqlite3(dbPath);
@@ -265,9 +266,28 @@ export async function ensureDatabaseReady(): Promise<void> {
 
     if (!activeDb) {
       // Single-file embedded WebAssembly build: no native bindings or external .wasm file needed
-      // @ts-expect-error -- sql.js inline wasm build does not ship dedicated TS declarations
-      const sqlMod = await import('sql.js/dist/sql-wasm-inline.js');
-      const initSqlJs = (sqlMod.default ?? sqlMod) as () => Promise<SqlJsModule>;
+      let initSqlJs: (() => Promise<SqlJsModule>) | undefined;
+      try {
+        // @ts-expect-error -- sql.js inline wasm build does not ship dedicated TS declarations
+        const sqlMod = await import('sql.js/dist/sql-wasm-inline.js');
+        const candidate = sqlMod?.default?.default ?? sqlMod?.default ?? sqlMod;
+        if (typeof candidate === 'function') {
+          initSqlJs = candidate as () => Promise<SqlJsModule>;
+        }
+      } catch {
+        // Fall through to createRequire loader
+      }
+
+      if (!initSqlJs) {
+        const require = createRequire(import.meta.url);
+        const sqlMod = require('sql.js/dist/sql-wasm-inline.js');
+        const candidate = sqlMod?.default ?? sqlMod;
+        if (typeof candidate !== 'function') {
+          throw new Error('Gagal memuat modul sql.js inline WebAssembly.');
+        }
+        initSqlJs = candidate as () => Promise<SqlJsModule>;
+      }
+
       const SQL = await initSqlJs();
 
       let existingBytes: Buffer | undefined;
