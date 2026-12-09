@@ -1,0 +1,503 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+
+export type UserRole = 'kepala_toko' | 'pegawai';
+export type OrderStatus = 'Cuci' | 'Gosok' | 'Selesai';
+export type PaymentStatus = 'Lunas' | 'Belum Lunas';
+
+export interface DbUser {
+  id: number;
+  name: string;
+  username: string;
+  email: string;
+  password_hash: string;
+  password_claimed: number;
+  role: UserRole;
+  phone: string;
+  avatar_url: string;
+  created_at: string;
+}
+
+const dataDir = path.resolve(process.cwd(), 'data');
+if (!fs.existsSync(dataDir)) {
+  fs.mkdirSync(dataDir, { recursive: true });
+}
+
+const dbPath = path.join(dataDir, 'laundry.db');
+export const db = new Database(dbPath);
+
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string): boolean {
+  if (!storedHash) return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+export function verifyEnvSecret(input: string, secret: string): boolean {
+  const inputDigest = crypto.createHash('sha256').update(input, 'utf8').digest();
+  const secretDigest = crypto.createHash('sha256').update(secret, 'utf8').digest();
+  return crypto.timingSafeEqual(inputDigest, secretDigest);
+}
+
+export function getAdminPasswordState(): { configured: boolean; source: 'env' | 'db' | 'none' } {
+  const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPass.length > 0) {
+    return { configured: true, source: 'env' };
+  }
+  const row = db
+    .prepare(
+      `SELECT password_hash, password_claimed FROM users WHERE role = 'kepala_toko' ORDER BY id ASC LIMIT 1`
+    )
+    .get() as { password_hash: string; password_claimed: number } | undefined;
+
+  if (row && row.password_claimed === 1 && row.password_hash.includes(':')) {
+    return { configured: true, source: 'db' };
+  }
+  return { configured: false, source: 'none' };
+}
+
+function formatDateOffset(daysOffset: number, hours = 9, minutes = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  d.setHours(hours, minutes, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+}
+
+function formatDateOnlyOffset(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function initializeDatabase(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      username TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL DEFAULT '',
+      password_claimed INTEGER NOT NULL DEFAULT 0,
+      role TEXT NOT NULL CHECK (role IN ('kepala_toko', 'pegawai')),
+      phone TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS customers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      address TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS services (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      price_per_kg INTEGER NOT NULL,
+      estimated_hours INTEGER NOT NULL DEFAULT 48,
+      description TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_number TEXT NOT NULL UNIQUE,
+      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+      service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE RESTRICT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      entry_date TEXT NOT NULL,
+      estimated_finish_date TEXT NOT NULL,
+      weight_kg REAL NOT NULL,
+      price_per_kg INTEGER NOT NULL,
+      total_amount INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('Cuci', 'Gosok', 'Selesai')) DEFAULT 'Cuci',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL,
+      payment_method TEXT NOT NULL CHECK (payment_method IN ('Tunai', 'QRIS', 'Transfer Bank')) DEFAULT 'Tunai',
+      payment_status TEXT NOT NULL CHECK (payment_status IN ('Lunas', 'Belum Lunas')) DEFAULT 'Lunas',
+      paid_at TEXT,
+      recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      expense_date TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      previous_status TEXT,
+      new_status TEXT NOT NULL CHECK (new_status IN ('Cuci', 'Gosok', 'Selesai')),
+      changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      changed_by_name TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      changed_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_orders_entry_date ON orders(entry_date);
+    CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+    CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
+    CREATE INDEX IF NOT EXISTS idx_status_history_order ON status_history(order_id);
+  `);
+
+  // Migrasi aman untuk database lama: tambah kolom password_claimed dan hapus hash demo bawaan
+  const userCols = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+  const hasClaimedCol = userCols.some((c) => c.name === 'password_claimed');
+  if (!hasClaimedCol) {
+    db.exec(`ALTER TABLE users ADD COLUMN password_claimed INTEGER NOT NULL DEFAULT 0;`);
+    db.exec(`UPDATE users SET password_hash = '', password_claimed = 0;`);
+  }
+
+  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
+  if (userCount.count === 0) {
+    seedInitialData();
+  }
+}
+
+function seedInitialData(): void {
+  const seedTransaction = db.transaction(() => {
+    const insertUser = db.prepare(`
+      INSERT INTO users (name, username, email, password_hash, password_claimed, role, phone, avatar_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const kepalaResult = insertUser.run(
+      'Budi Santoso',
+      'kepalatoko',
+      'kepalatoko@laundrypro.id',
+      '',
+      0,
+      'kepala_toko',
+      '0812-8890-1122',
+      '/src/assets/images/avatar_kepala_toko_1795792616292.jpg'
+    );
+    const pegawaiResult = insertUser.run(
+      'Ratna Sari',
+      'pegawai',
+      'ratna@laundrypro.id',
+      '',
+      0,
+      'pegawai',
+      '0813-4455-7788',
+      '/src/assets/images/avatar_pegawai_laundry_1795792617302.jpg'
+    );
+
+    const kepalaId = Number(kepalaResult.lastInsertRowid);
+    const pegawaiId = Number(pegawaiResult.lastInsertRowid);
+
+    const insertService = db.prepare(`
+      INSERT INTO services (name, price_per_kg, estimated_hours, description)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    const services = [
+      ['Cuci Komplit Reguler', 7000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum'],
+      ['Cuci Komplit Ekspres', 12000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap'],
+      ['Cuci Kering Lipat', 5500, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi'],
+      ['Setrika Saja', 5000, 24, 'Setrika uap halus dengan pelicin pakaian'],
+      ['Bedcover & Selimut', 15000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau'],
+    ] as const;
+
+    const serviceIds: number[] = [];
+    for (const s of services) {
+      const res = insertService.run(s[0], s[1], s[2], s[3]);
+      serviceIds.push(Number(res.lastInsertRowid));
+    }
+
+    const insertCustomer = db.prepare(`
+      INSERT INTO customers (customer_code, name, phone, address, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+
+    const customers = [
+      ['PLG-001', 'Siti Aminah', '0812-3456-7890', 'Jl. Merdeka No. 14, Menteng'],
+      ['PLG-002', 'Andi Wijaya', '0813-9876-5432', 'Jl. Sudirman Kav. 22, Kebayoran Baru'],
+      ['PLG-003', 'Dewi Lestari', '0856-7712-3344', 'Perum Permata Hijau Blok C4 No. 8'],
+      ['PLG-004', 'Rizky Pratama', '0819-2233-4455', 'Jl. Kemang Timur No. 45'],
+      ['PLG-005', 'Nadia Kusuma', '0878-5566-1199', 'Apartemen Senopati Suite Tower B Lt. 12'],
+      ['PLG-006', 'Hendra Gunawan', '0811-6677-8899', 'Jl. Dharmawangsa VIII No. 19'],
+      ['PLG-007', 'Putri Maharani', '0821-3344-9900', 'Jl. Cipete Raya No. 72'],
+      ['PLG-008', 'Fajar Nugroho', '0852-9011-2233', 'Komplek Taman Aries Blok E2 No. 5'],
+    ];
+
+    const customerIds: number[] = [];
+    for (let i = 0; i < customers.length; i++) {
+      const c = customers[i];
+      const res = insertCustomer.run(c[0], c[1], c[2], c[3], formatDateOffset(-25 + i * 2, 10, 0));
+      customerIds.push(Number(res.lastInsertRowid));
+    }
+
+    const insertOrder = db.prepare(`
+      INSERT INTO orders (
+        order_number, customer_id, service_id, created_by,
+        entry_date, estimated_finish_date, weight_kg, price_per_kg,
+        total_amount, status, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const insertPayment = db.prepare(`
+      INSERT INTO payments (order_id, amount, payment_method, payment_status, paid_at, recorded_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+
+    const insertHistory = db.prepare(`
+      INSERT INTO status_history (order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const seedOrders: Array<{
+      dayOffset: number;
+      hour: number;
+      min: number;
+      seq: string;
+      custIdx: number;
+      svcIdx: number;
+      weight: number;
+      status: OrderStatus;
+      payMethod: 'Tunai' | 'QRIS' | 'Transfer Bank';
+      payStatus: PaymentStatus;
+      notes: string;
+    }> = [
+      // Today's orders (rich mix of Cuci, Gosok, Selesai)
+      {
+        dayOffset: 0, hour: 8, min: 15, seq: '001',
+        custIdx: 0, svcIdx: 0, weight: 5.5, status: 'Selesai',
+        payMethod: 'QRIS', payStatus: 'Lunas',
+        notes: 'Pisahkan kemeja putih, pewangi lavender',
+      },
+      {
+        dayOffset: 0, hour: 8, min: 45, seq: '002',
+        custIdx: 1, svcIdx: 1, weight: 4.0, status: 'Gosok',
+        payMethod: 'Tunai', payStatus: 'Lunas',
+        notes: 'Ambil sore ini jam 17.00',
+      },
+      {
+        dayOffset: 0, hour: 9, min: 20, seq: '003',
+        custIdx: 2, svcIdx: 0, weight: 7.2, status: 'Cuci',
+        payMethod: 'Transfer Bank', payStatus: 'Lunas',
+        notes: 'Banyak pakaian anak, gunakan deterjen lembut',
+      },
+      {
+        dayOffset: 0, hour: 10, min: 5, seq: '004',
+        custIdx: 3, svcIdx: 4, weight: 3.5, status: 'Cuci',
+        payMethod: 'QRIS', payStatus: 'Belum Lunas',
+        notes: '2 bedcover king size',
+      },
+      {
+        dayOffset: 0, hour: 11, min: 10, seq: '005',
+        custIdx: 4, svcIdx: 3, weight: 4.5, status: 'Gosok',
+        payMethod: 'Tunai', payStatus: 'Lunas',
+        notes: 'Setrika lipat rapi untuk perjalanan dinas',
+      },
+      // Yesterday
+      {
+        dayOffset: -1, hour: 9, min: 30, seq: '001',
+        custIdx: 5, svcIdx: 0, weight: 6.0, status: 'Selesai',
+        payMethod: 'QRIS', payStatus: 'Lunas',
+        notes: 'Pakaian kerja harian',
+      },
+      {
+        dayOffset: -1, hour: 13, min: 15, seq: '002',
+        custIdx: 6, svcIdx: 1, weight: 3.0, status: 'Selesai',
+        payMethod: 'Tunai', payStatus: 'Lunas',
+        notes: 'Ekspres selesai tepat waktu',
+      },
+      {
+        dayOffset: -1, hour: 16, min: 0, seq: '003',
+        custIdx: 7, svcIdx: 2, weight: 8.5, status: 'Gosok',
+        payMethod: 'Transfer Bank', payStatus: 'Lunas',
+        notes: 'Sprei dan handuk hotel',
+      },
+      // Earlier this week (-2 to -6 days)
+      {
+        dayOffset: -2, hour: 10, min: 20, seq: '001',
+        custIdx: 0, svcIdx: 0, weight: 4.8, status: 'Selesai',
+        payMethod: 'Tunai', payStatus: 'Lunas', notes: '',
+      },
+      {
+        dayOffset: -2, hour: 14, min: 40, seq: '002',
+        custIdx: 2, svcIdx: 4, weight: 5.0, status: 'Selesai',
+        payMethod: 'QRIS', payStatus: 'Lunas', notes: 'Selimut tebal',
+      },
+      {
+        dayOffset: -3, hour: 9, min: 10, seq: '001',
+        custIdx: 1, svcIdx: 0, weight: 6.5, status: 'Selesai',
+        payMethod: 'QRIS', payStatus: 'Lunas', notes: '',
+      },
+      {
+        dayOffset: -4, hour: 11, min: 35, seq: '001',
+        custIdx: 3, svcIdx: 1, weight: 4.2, status: 'Selesai',
+        payMethod: 'Tunai', payStatus: 'Lunas', notes: 'Butuh cepat',
+      },
+      {
+        dayOffset: -5, hour: 15, min: 5, seq: '001',
+        custIdx: 4, svcIdx: 0, weight: 9.0, status: 'Selesai',
+        payMethod: 'Transfer Bank', payStatus: 'Lunas', notes: 'Cucian mingguan keluarga',
+      },
+      {
+        dayOffset: -6, hour: 10, min: 50, seq: '001',
+        custIdx: 5, svcIdx: 2, weight: 7.5, status: 'Selesai',
+        payMethod: 'Tunai', payStatus: 'Lunas', notes: '',
+      },
+      // Earlier this month & past months for monthly/yearly financial chart
+      {
+        dayOffset: -12, hour: 9, min: 0, seq: '001',
+        custIdx: 6, svcIdx: 0, weight: 10.0, status: 'Selesai',
+        payMethod: 'Transfer Bank', payStatus: 'Lunas', notes: 'Pesanan rutin bulanan',
+      },
+      {
+        dayOffset: -18, hour: 14, min: 0, seq: '001',
+        custIdx: 7, svcIdx: 4, weight: 6.0, status: 'Selesai',
+        payMethod: 'QRIS', payStatus: 'Lunas', notes: '',
+      },
+      {
+        dayOffset: -35, hour: 10, min: 0, seq: '001',
+        custIdx: 1, svcIdx: 0, weight: 12.0, status: 'Selesai',
+        payMethod: 'Tunai', payStatus: 'Lunas', notes: 'Paket keluarga bulan lalu',
+      },
+      {
+        dayOffset: -65, hour: 11, min: 0, seq: '001',
+        custIdx: 3, svcIdx: 1, weight: 8.0, status: 'Selesai',
+        payMethod: 'Transfer Bank', payStatus: 'Lunas', notes: '',
+      },
+    ];
+
+    for (const o of seedOrders) {
+      const svc = services[o.svcIdx];
+      const pricePerKg = svc[1];
+      const estHours = svc[2];
+      const totalAmount = Math.round(o.weight * pricePerKg);
+
+      const entryStr = formatDateOffset(o.dayOffset, o.hour, o.min);
+      const dateTag = entryStr.slice(0, 10).replace(/-/g, '');
+      const orderNumber = `LND-${dateTag}-${o.seq}`;
+
+      const estFinishDateObj = new Date(entryStr.replace(' ', 'T'));
+      estFinishDateObj.setHours(estFinishDateObj.getHours() + estHours);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const estFinishStr = `${estFinishDateObj.getFullYear()}-${pad(estFinishDateObj.getMonth() + 1)}-${pad(estFinishDateObj.getDate())} ${pad(estFinishDateObj.getHours())}:${pad(estFinishDateObj.getMinutes())}:00`;
+
+      const orderRes = insertOrder.run(
+        orderNumber,
+        customerIds[o.custIdx],
+        serviceIds[o.svcIdx],
+        kepalaId,
+        entryStr,
+        estFinishStr,
+        o.weight,
+        pricePerKg,
+        totalAmount,
+        o.status,
+        o.notes,
+        entryStr,
+        entryStr
+      );
+      const orderId = Number(orderRes.lastInsertRowid);
+
+      insertPayment.run(
+        orderId,
+        totalAmount,
+        o.payMethod,
+        o.payStatus,
+        o.payStatus === 'Lunas' ? entryStr : null,
+        kepalaId
+      );
+
+      // Build realistic status_history timeline
+      insertHistory.run(
+        orderId,
+        null,
+        'Cuci',
+        kepalaId,
+        'Budi Santoso',
+        'Pesanan diterima dan masuk tahap pencucian',
+        entryStr
+      );
+
+      if (o.status === 'Gosok' || o.status === 'Selesai') {
+        insertHistory.run(
+          orderId,
+          'Cuci',
+          'Gosok',
+          pegawaiId,
+          'Ratna Sari',
+          'Cucian selesai dikeringkan, lanjut proses setrika uap',
+          formatDateOffset(o.dayOffset, Math.min(20, o.hour + 3), o.min)
+        );
+      }
+
+      if (o.status === 'Selesai') {
+        insertHistory.run(
+          orderId,
+          'Gosok',
+          'Selesai',
+          pegawaiId,
+          'Ratna Sari',
+          'Pakaian rapi, dikemas dan siap diambil pelanggan',
+          formatDateOffset(o.dayOffset, Math.min(21, o.hour + 5), o.min)
+        );
+      }
+    }
+
+    // Seed realistic operational expenses
+    const insertExpense = db.prepare(`
+      INSERT INTO expenses (title, category, amount, expense_date, notes, recorded_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+
+    const seedExpenses = [
+      ['Pembelian Deterjen Cair 20L & Pelembut', 'Deterjen & Pewangi', 185000, formatDateOnlyOffset(0), 'Stok sabun cuci utama mingguan'],
+      ['Parfum Laundry Sakura & Plastik Packing', 'Deterjen & Pewangi', 95000, formatDateOnlyOffset(-2), 'Restok kemasan dan pewangi'],
+      ['Tagihan Listrik & Air PDAM', 'Listrik & Air', 420000, formatDateOnlyOffset(-5), 'Pemakaian mesin pengering dan setrika uap'],
+      ['Servis Berkala Mesin Pengering #2', 'Perawatan Mesin', 175000, formatDateOnlyOffset(-10), 'Pembersihan filter & belt'],
+      ['Gaji & Uang Makan Pegawai', 'Gaji Pegawai', 1250000, formatDateOnlyOffset(-15), 'Pembayaran periode tengah bulan'],
+      ['Token Listrik Toko Bulan Lalu', 'Listrik & Air', 390000, formatDateOnlyOffset(-34), 'Operasional bulanan'],
+    ];
+
+    for (const exp of seedExpenses) {
+      insertExpense.run(exp[0], exp[1], exp[2], exp[3], exp[4], kepalaId);
+    }
+  });
+
+  seedTransaction();
+}
+
+export function getLocalTodayDate(): string {
+  return formatDateOnlyOffset(0);
+}

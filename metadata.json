@@ -1,0 +1,6 @@
+{
+  "name": "Laundry Management System",
+  "description": "Sistem informasi manajemen operasional, pelanggan, pesanan, pemantauan status cucian, dan laporan keuangan usaha laundry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
