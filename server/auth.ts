@@ -167,6 +167,7 @@ export function signDbSnapshot(rev: number, rawBytes: Uint8Array): SignedDbSnaps
 
 export function verifyAndDecodeDbSnapshot(snapshot: unknown): {
   rev: number;
+  tag: string;
   bytes: Uint8Array;
 } | null {
   if (!snapshot || typeof snapshot !== 'object') return null;
@@ -202,7 +203,7 @@ export function verifyAndDecodeDbSnapshot(snapshot: unknown): {
       '==='.slice((candidate.payload.length + 3) % 4);
     const compressed = Buffer.from(padded, 'base64');
     const uncompressed = zlib.gunzipSync(compressed, { maxOutputLength: MAX_SNAPSHOT_BYTES });
-    return { rev, bytes: new Uint8Array(uncompressed) };
+    return { rev, tag: candidate.sig.slice(0, 16), bytes: new Uint8Array(uncompressed) };
   } catch {
     return null;
   }

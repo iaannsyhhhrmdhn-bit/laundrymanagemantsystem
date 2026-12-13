@@ -132,6 +132,7 @@ export async function apiFetch<T>(
     const savedSnapshot = getSavedSyncSnapshot();
     if (savedSnapshot) {
       headers['X-Db-Rev'] = String(savedSnapshot.rev);
+      headers['X-Db-Tag'] = savedSnapshot.sig.slice(0, 16);
     }
 
     try {

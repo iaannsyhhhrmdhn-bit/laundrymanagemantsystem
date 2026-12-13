@@ -503,11 +503,25 @@ export default function App() {
           )}
 
           {activePage === 'operational-report' && user.role === 'kepala_toko' && (
-            <OperationalReportPage token={token} onSuccess={showSuccess} onError={showError} />
+            <OperationalReportPage
+              token={token}
+              onSuccess={(msg) => {
+                showSuccess(msg);
+                setRefreshTick((t) => t + 1);
+              }}
+              onError={showError}
+            />
           )}
 
           {activePage === 'financial-report' && user.role === 'kepala_toko' && (
-            <FinancialReportPage token={token} onSuccess={showSuccess} onError={showError} />
+            <FinancialReportPage
+              token={token}
+              onSuccess={(msg) => {
+                showSuccess(msg);
+                setRefreshTick((t) => t + 1);
+              }}
+              onError={showError}
+            />
           )}
         </main>
       </div>

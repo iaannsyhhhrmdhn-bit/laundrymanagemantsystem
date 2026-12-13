@@ -39,6 +39,8 @@ app.use((req, _res, next) => {
 });
 app.use(express.json({ limit: '2mb' }));
 
+let activeSyncTag = '';
+
 // Ensure database is initialized before every /api request (safe for serverless cold starts)
 app.use('/api', async (req, res, next) => {
   try {
@@ -68,8 +70,13 @@ app.use('/api', async (req, res, next) => {
     typeof rawHeaderRev === 'string' && /^\d+$/.test(rawHeaderRev.trim())
       ? Number(rawHeaderRev.trim())
       : 0;
+  const rawHeaderTag = req.headers['x-db-tag'];
+  const clientTag = typeof rawHeaderTag === 'string' ? rawHeaderTag.trim() : '';
 
-  if (clientRev > currentRev) {
+  if (
+    clientRev > currentRev ||
+    (clientRev > 0 && clientRev === currentRev && clientTag && activeSyncTag !== clientTag)
+  ) {
     res.status(409).json({
       code: 'DB_SYNC_REQUIRED',
       serverRev: currentRev,
@@ -88,17 +95,25 @@ app.use('/api', async (req, res, next) => {
   res.json = ((body?: unknown) => {
     if (res.statusCode < 400 && body && typeof body === 'object' && !Array.isArray(body)) {
       let latestRev = getDbRevision();
-      const shouldIncludeSnapshot = isMutatingRoute || latestRev > clientRev;
+      const shouldIncludeSnapshot =
+        isMutatingRoute ||
+        latestRev > clientRev ||
+        (latestRev > 0 && Boolean(clientTag) && activeSyncTag !== clientTag);
       if (isMutatingRoute) {
         latestRev = bumpDbRevision();
       }
       if (shouldIncludeSnapshot && latestRev > 0) {
         const bytes = exportSqlJsDatabaseBytes();
         if (bytes) {
-          (body as Record<string, unknown>).__sync = signDbSnapshot(latestRev, bytes);
+          const signed = signDbSnapshot(latestRev, bytes);
+          activeSyncTag = signed.sig.slice(0, 16);
+          (body as Record<string, unknown>).__sync = signed;
         }
       }
       res.setHeader('X-Db-Rev', String(latestRev));
+      if (activeSyncTag) {
+        res.setHeader('X-Db-Tag', activeSyncTag);
+      }
     }
     return originalJson(body);
   }) as Response['json'];
@@ -187,10 +202,15 @@ app.post('/api/sync/restore', (req, res) => {
   }
 
   const currentRev = getDbRevision();
-  if (decoded.rev > currentRev) {
+  if (
+    decoded.rev > currentRev ||
+    (decoded.rev === currentRev && activeSyncTag !== decoded.tag)
+  ) {
     try {
       const nextRev = restoreSqlJsDatabaseBytes(decoded.bytes);
+      activeSyncTag = decoded.tag;
       res.setHeader('X-Db-Rev', String(nextRev));
+      res.setHeader('X-Db-Tag', activeSyncTag);
       res.json({ synced: true, rev: nextRev });
       return;
     } catch {

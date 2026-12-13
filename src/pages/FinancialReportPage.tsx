@@ -65,6 +65,10 @@ export function FinancialReportPage({
   const [report, setReport] = useState<FinancialReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'income' | 'expense'>('income');
+  const [deleteIncomeTarget, setDeleteIncomeTarget] = useState<
+    FinancialReportResponse['incomes'][number] | null
+  >(null);
+  const [deletingIncome, setDeletingIncome] = useState(false);
 
   // Expense form state
   const [expTitle, setExpTitle] = useState('');
@@ -139,6 +143,25 @@ export function FinancialReportPage({
       loadReport();
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Gagal menghapus pengeluaran.');
+    }
+  };
+
+  const handleConfirmDeleteIncome = async () => {
+    if (!deleteIncomeTarget) return;
+    setDeletingIncome(true);
+    try {
+      const res = await apiFetch<{ message: string }>(
+        `/api/orders/${deleteIncomeTarget.id}`,
+        token,
+        { method: 'DELETE' }
+      );
+      setDeleteIncomeTarget(null);
+      onSuccess(res.message);
+      loadReport();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Gagal menghapus riwayat pesanan.');
+    } finally {
+      setDeletingIncome(false);
     }
   };
 
@@ -486,12 +509,13 @@ export function FinancialReportPage({
                   <th className="py-3 px-4">Metode</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Nominal</th>
+                  <th className="py-3 px-4 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {!report || report.incomes.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-500">
+                    <td colSpan={8} className="py-10 text-center text-slate-500">
                       Belum ada pemasukan pada periode ini.
                     </td>
                   </tr>
@@ -514,6 +538,17 @@ export function FinancialReportPage({
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {formatRupiah(inc.amount)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDeleteIncomeTarget(inc)}
+                          className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          title="Hapus riwayat pesanan & pemasukan"
+                          aria-label={`Hapus ${inc.order_number}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   ))
@@ -570,6 +605,51 @@ export function FinancialReportPage({
           )}
         </div>
       </div>
+
+      {deleteIncomeTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl shadow-xl max-w-sm w-full p-6 space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Hapus Riwayat Pemasukan?</h2>
+            <p className="text-sm text-slate-600">
+              Anda yakin ingin menghapus transaksi{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                {deleteIncomeTarget.order_number}
+              </span>{' '}
+              milik{' '}
+              <span className="font-semibold text-slate-900">
+                {deleteIncomeTarget.customer_name}
+              </span>
+              ? Tindakan ini tidak dapat dibatalkan.
+            </p>
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+              Riwayat pesanan dan nominal sebesar{' '}
+              <span className="font-semibold">{formatRupiah(deleteIncomeTarget.amount)}</span> akan
+              ikut terhapus dan langsung memperbarui Total Pendapatan & Laba Bersih.
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteIncomeTarget(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingIncome}
+                onClick={handleConfirmDeleteIncome}
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg"
+              >
+                {deletingIncome ? 'Menghapus...' : 'Ya, Hapus'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

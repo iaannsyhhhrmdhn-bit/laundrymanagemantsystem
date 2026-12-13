@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   Scale,
+  Trash2,
 } from 'lucide-react';
 import {
   Bar,
@@ -54,6 +55,11 @@ export function OperationalReportPage({
   const [endDate, setEndDate] = useState(() => getTodayInputDate());
   const [report, setReport] = useState<OperationalReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [deleteTarget, setDeleteTarget] = useState<OperationalReportResponse['orders'][number] | null>(
+    null
+  );
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -78,7 +84,24 @@ export function OperationalReportPage({
     return () => {
       active = false;
     };
-  }, [period, startDate, endDate, token]);
+  }, [period, startDate, endDate, reloadTick, token]);
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await apiFetch<{ message: string }>(`/api/orders/${deleteTarget.id}`, token, {
+        method: 'DELETE',
+      });
+      setDeleteTarget(null);
+      setReloadTick((t) => t + 1);
+      onSuccess(res.message);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Gagal menghapus riwayat pesanan.');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleDownloadPdf = () => {
     if (!report) return;
@@ -270,20 +293,21 @@ export function OperationalReportPage({
                 <th className="py-3 px-4 text-right">Berat</th>
                 <th className="py-3 px-4 text-right">Total</th>
                 <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {loading ? (
                 Array.from({ length: 4 }).map((_, i) => (
                   <tr key={i}>
-                    <td colSpan={7} className="py-3.5 px-4">
+                    <td colSpan={8} className="py-3.5 px-4">
                       <div className="h-5 bg-slate-100 rounded animate-pulse" />
                     </td>
                   </tr>
                 ))
               ) : !report || report.orders.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-500">
+                  <td colSpan={8} className="py-10 text-center text-slate-500">
                     Tidak ada transaksi pada periode ini.
                   </td>
                 </tr>
@@ -307,6 +331,17 @@ export function OperationalReportPage({
                     <td className="py-3 px-4">
                       <OrderStatusBadge status={o.status} />
                     </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(o)}
+                        className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                        title="Hapus riwayat pesanan"
+                        aria-label={`Hapus riwayat ${o.order_number}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
                   </tr>
                 ))
               )}
@@ -314,6 +349,48 @@ export function OperationalReportPage({
           </table>
         </div>
       </div>
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl shadow-xl max-w-sm w-full p-6 space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Hapus Riwayat Pesanan?</h2>
+            <p className="text-sm text-slate-600">
+              Anda yakin ingin menghapus pesanan{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                {deleteTarget.order_number}
+              </span>{' '}
+              milik <span className="font-semibold text-slate-900">{deleteTarget.customer_name}</span>
+              ? Tindakan ini tidak dapat dibatalkan.
+            </p>
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+              Data transaksi sebesar{' '}
+              <span className="font-semibold">{formatRupiah(deleteTarget.total_amount)}</span> akan
+              dihapus dari Kelola Pesanan dan seluruh Laporan Keuangan.
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg"
+              >
+                {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

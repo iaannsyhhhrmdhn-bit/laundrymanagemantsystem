@@ -48,6 +48,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $del->execute([$expId]);
             set_flash('success', 'Data pengeluaran berhasil dihapus.');
         }
+    } elseif ($action === 'delete_order') {
+        $orderId = (int) ($_POST['order_id'] ?? 0);
+        if ($orderId > 0) {
+            $stmtFind = $pdo->prepare('SELECT id, order_number FROM orders WHERE id = ? LIMIT 1');
+            $stmtFind->execute([$orderId]);
+            $existing = $stmtFind->fetch();
+
+            if (!$existing) {
+                set_flash('error', 'Pesanan tidak ditemukan.');
+            } else {
+                $pdo->beginTransaction();
+                try {
+                    $pdo->prepare('DELETE FROM status_history WHERE order_id = ?')->execute([$orderId]);
+                    $pdo->prepare('DELETE FROM payments WHERE order_id = ?')->execute([$orderId]);
+                    $pdo->prepare('DELETE FROM orders WHERE id = ?')->execute([$orderId]);
+                    $pdo->commit();
+                    set_flash('success', "Pesanan {$existing['order_number']} beserta riwayat dan data keuangannya berhasil dihapus.");
+                } catch (Throwable $ex) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                    set_flash('error', 'Gagal menghapus riwayat pesanan.');
+                }
+            }
+        }
     }
 
     $qs = http_build_query(array_filter([
@@ -299,11 +324,12 @@ require __DIR__ . '/includes/layout_start.php';
               <th class="py-3 px-4">Metode</th>
               <th class="py-3 px-4">Status</th>
               <th class="py-3 px-4 text-right">Nominal</th>
+              <th class="py-3 px-4 text-right no-print">Aksi</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 text-sm">
             <?php if (empty($incomes)): ?>
-              <tr><td colspan="7" class="py-10 text-center text-slate-500">Belum ada pemasukan pada periode ini.</td></tr>
+              <tr><td colspan="8" class="py-10 text-center text-slate-500">Belum ada pemasukan pada periode ini.</td></tr>
             <?php else: ?>
               <?php foreach ($incomes as $inc): ?>
                 <tr class="hover:bg-slate-50/70">
@@ -314,6 +340,18 @@ require __DIR__ . '/includes/layout_start.php';
                   <td class="py-3 px-4 text-slate-600"><?= e($inc['payment_method']) ?></td>
                   <td class="py-3 px-4"><?= render_payment_status_badge((string) $inc['payment_status']) ?></td>
                   <td class="py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap"><?= e(format_rupiah((int) $inc['amount'])) ?></td>
+                  <td class="py-3 px-4 text-right no-print">
+                    <form method="post" class="inline" data-order="<?= e($inc['order_number']) ?>" onsubmit="return confirm('Hapus riwayat pemasukan & pesanan ' + this.dataset.order + '? Total Pendapatan dan Laba Bersih akan ikut berubah.');">
+                      <?= csrf_field() ?>
+                      <input type="hidden" name="action" value="delete_order">
+                      <input type="hidden" name="order_id" value="<?= (int) $inc['id'] ?>">
+                      <input type="hidden" name="return_period" value="<?= e($range['period']) ?>">
+                      <input type="hidden" name="return_start" value="<?= e($range['start']) ?>">
+                      <input type="hidden" name="return_end" value="<?= e($range['end']) ?>">
+                      <input type="hidden" name="return_tab" value="income">
+                      <button type="submit" class="px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg">Hapus</button>
+                    </form>
+                  </td>
                 </tr>
               <?php endforeach; ?>
             <?php endif; ?>

@@ -157,6 +157,22 @@ function get_db(): PDO
                 }
             }
 
+            // Bersihkan riwayat pesanan selesai yang pelanggannya sudah terhapus (sisa data lama)
+            $orphanFinishedCount = (int) $pdo->query("SELECT COUNT(*) FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai'")->fetchColumn();
+            if ($orphanFinishedCount > 0) {
+                $pdo->beginTransaction();
+                try {
+                    $pdo->exec("DELETE FROM `status_history` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai')");
+                    $pdo->exec("DELETE FROM `payments` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai')");
+                    $pdo->exec("DELETE FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai'");
+                    $pdo->commit();
+                } catch (Throwable $ignored) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                }
+            }
+
             // Sinkronisasi tarif layanan lama agar laporan pendapatan vs pengeluaran tidak defisit
             $regPrice = $pdo->query("SELECT `price_per_kg` FROM `services` WHERE `name` = 'Cuci Komplit Reguler' LIMIT 1")->fetchColumn();
             if ($regPrice !== false && (int) $regPrice === 7000) {

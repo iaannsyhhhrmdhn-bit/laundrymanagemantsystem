@@ -741,6 +741,26 @@ export function initializeDatabase(): void {
       })();
     }
 
+    // Bersihkan riwayat pesanan selesai yang pelanggannya sudah terhapus (sisa data lama)
+    const orphanFinishedCount = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as count FROM orders WHERE customer_id IS NULL AND status = 'Selesai'`)
+          .get() as { count: number }
+      ).count
+    );
+    if (orphanFinishedCount > 0) {
+      db.transaction(() => {
+        db.prepare(
+          `DELETE FROM status_history WHERE order_id IN (SELECT id FROM orders WHERE customer_id IS NULL AND status = 'Selesai')`
+        ).run();
+        db.prepare(
+          `DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE customer_id IS NULL AND status = 'Selesai')`
+        ).run();
+        db.prepare(`DELETE FROM orders WHERE customer_id IS NULL AND status = 'Selesai'`).run();
+      })();
+    }
+
     // Sinkronkan tarif layanan lama ke tarif standar baru agar pendapatan & laporan keuangan selaras dan positif
     const legacyPriceMap: Array<{ name: string; oldPrice: number; newPrice: number }> = [
       { name: 'Cuci Komplit Reguler', oldPrice: 7000, newPrice: 25000 },

@@ -6,6 +6,45 @@ require_once __DIR__ . '/includes/functions.php';
 $user = require_role('kepala_toko');
 $pdo = get_db();
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_order') {
+    if (!verify_csrf()) {
+        set_flash('error', 'Token keamanan tidak valid.');
+        redirect('operational_report.php');
+    }
+
+    $orderId = (int) ($_POST['order_id'] ?? 0);
+    if ($orderId > 0) {
+        $stmtFind = $pdo->prepare('SELECT id, order_number FROM orders WHERE id = ? LIMIT 1');
+        $stmtFind->execute([$orderId]);
+        $existing = $stmtFind->fetch();
+
+        if (!$existing) {
+            set_flash('error', 'Pesanan tidak ditemukan.');
+        } else {
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare('DELETE FROM status_history WHERE order_id = ?')->execute([$orderId]);
+                $pdo->prepare('DELETE FROM payments WHERE order_id = ?')->execute([$orderId]);
+                $pdo->prepare('DELETE FROM orders WHERE id = ?')->execute([$orderId]);
+                $pdo->commit();
+                set_flash('success', "Pesanan {$existing['order_number']} beserta riwayat dan data keuangannya berhasil dihapus.");
+            } catch (Throwable $ex) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                set_flash('error', 'Gagal menghapus riwayat pesanan.');
+            }
+        }
+    }
+
+    $qs = http_build_query(array_filter([
+        'period'     => $_POST['return_period'] ?? 'monthly',
+        'start_date' => $_POST['return_start'] ?? '',
+        'end_date'   => $_POST['return_end'] ?? '',
+    ], fn($v) => $v !== ''));
+    redirect('operational_report.php' . ($qs !== '' ? '?' . $qs : ''));
+}
+
 $range = resolve_period_range(
     (string) ($_GET['period'] ?? 'monthly'),
     $_GET['start_date'] ?? null,
@@ -161,11 +200,12 @@ require __DIR__ . '/includes/layout_start.php';
             <th class="py-3 px-4 text-right">Total</th>
             <th class="py-3 px-4">Pembayaran</th>
             <th class="py-3 px-4">Status</th>
+            <th class="py-3 px-4 text-right no-print">Aksi</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100 text-sm">
           <?php if (empty($orders)): ?>
-            <tr><td colspan="8" class="py-10 text-center text-slate-500">Tidak ada transaksi pada periode ini.</td></tr>
+            <tr><td colspan="9" class="py-10 text-center text-slate-500">Tidak ada transaksi pada periode ini.</td></tr>
           <?php else: ?>
             <?php foreach ($orders as $o): ?>
               <tr class="hover:bg-slate-50/70">
@@ -177,6 +217,17 @@ require __DIR__ . '/includes/layout_start.php';
                 <td class="py-3 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap"><?= e(format_rupiah((int) $o['total_amount'])) ?></td>
                 <td class="py-3 px-4"><?= render_payment_status_badge((string) $o['payment_status']) ?></td>
                 <td class="py-3 px-4"><?= render_order_status_badge((string) $o['status']) ?></td>
+                <td class="py-3 px-4 text-right no-print">
+                  <form method="post" class="inline" data-order="<?= e($o['order_number']) ?>" onsubmit="return confirm('Hapus riwayat pesanan ' + this.dataset.order + '? Transaksi ini juga akan dihapus dari Kelola Pesanan dan Laporan Keuangan.');">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="delete_order">
+                    <input type="hidden" name="order_id" value="<?= (int) $o['id'] ?>">
+                    <input type="hidden" name="return_period" value="<?= e($range['period']) ?>">
+                    <input type="hidden" name="return_start" value="<?= e($range['start']) ?>">
+                    <input type="hidden" name="return_end" value="<?= e($range['end']) ?>">
+                    <button type="submit" class="px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg">Hapus</button>
+                  </form>
+                </td>
               </tr>
             <?php endforeach; ?>
           <?php endif; ?>
