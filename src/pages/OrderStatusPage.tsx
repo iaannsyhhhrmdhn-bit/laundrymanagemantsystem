@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  Ban,
+  Bell,
   CheckCircle2,
   Clock,
   Droplets,
@@ -7,24 +9,34 @@ import {
   MapPin,
   Phone,
   Search,
+  ShieldAlert,
   User as UserIcon,
 } from 'lucide-react';
-import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
+import { CancelOrderModal } from '../components/CancelOrderModal';
+import { NotifyCustomerModal } from '../components/NotifyCustomerModal';
+import {
+  CancelRequestBadge,
+  CustomerNotifiedBadge,
+  OrderStatusBadge,
+  PaymentStatusBadge,
+} from '../components/StatusBadge';
 import { apiFetch } from '../services/api';
-import type { Order, OrderStatus, StatusHistoryItem } from '../types/laundry';
-import { formatDateTime, formatRupiah, formatWeight } from '../utils/format';
+import type { Order, OrderStatus, StatusHistoryItem, User } from '../types/laundry';
+import { formatDateTime, formatQuantity, formatRupiah } from '../utils/format';
 
 interface OrderStatusPageProps {
   token: string;
+  user: User;
   refreshTick: number;
   onSuccess: (msg: string) => void;
   onError: (msg: string) => void;
 }
 
-const STAGES: OrderStatus[] = ['Cuci', 'Gosok', 'Selesai'];
+const STAGES: Array<'Cuci' | 'Gosok' | 'Selesai'> = ['Cuci', 'Gosok', 'Selesai'];
 
 export function OrderStatusPage({
   token,
+  user,
   refreshTick,
   onSuccess,
   onError,
@@ -41,6 +53,10 @@ export function OrderStatusPage({
 
   const [noteInput, setNoteInput] = useState('');
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
+  const [notifyTarget, setNotifyTarget] = useState<Order | null>(null);
+
+  const isKepalaToko = user.role === 'kepala_toko';
 
   const fetchOrders = () => {
     setLoading(true);
@@ -53,6 +69,16 @@ export function OrderStatusPage({
       })
       .catch((err) => onError(err instanceof Error ? err.message : 'Gagal memuat status pesanan.'))
       .finally(() => setLoading(false));
+  };
+
+  const refreshDetail = async (id: number) => {
+    const refreshed = await apiFetch<{ order: Order; history: StatusHistoryItem[] }>(
+      `/api/orders/${id}`,
+      token
+    );
+    setDetailOrder(refreshed.order);
+    setHistory(refreshed.history);
+    setOrders((prev) => prev.map((o) => (o.id === refreshed.order.id ? refreshed.order : o)));
   };
 
   useEffect(() => {
@@ -86,8 +112,8 @@ export function OrderStatusPage({
     };
   }, [selectedOrderId, token, refreshTick]);
 
-  const handleSetStage = async (targetStage: OrderStatus) => {
-    if (!detailOrder) return;
+  const handleSetStage = async (targetStage: 'Cuci' | 'Gosok' | 'Selesai') => {
+    if (!detailOrder || detailOrder.status === 'Dibatalkan') return;
     setUpdatingStatus(true);
     try {
       const res = await apiFetch<{ order: Order; message: string }>(
@@ -98,15 +124,12 @@ export function OrderStatusPage({
           body: JSON.stringify({ status: targetStage, notes: noteInput }),
         }
       );
-      setOrders((prev) => prev.map((o) => (o.id === res.order.id ? res.order : o)));
-      const refreshed = await apiFetch<{ order: Order; history: StatusHistoryItem[] }>(
-        `/api/orders/${detailOrder.id}`,
-        token
-      );
-      setDetailOrder(refreshed.order);
-      setHistory(refreshed.history);
+      await refreshDetail(detailOrder.id);
       setNoteInput('');
       onSuccess(res.message);
+      if (targetStage === 'Selesai') {
+        setNotifyTarget(res.order);
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Gagal memperbarui status pengerjaan.');
     } finally {
@@ -130,6 +153,10 @@ export function OrderStatusPage({
     Selesai: orders.filter((o) => o.status === 'Selesai').length,
   };
 
+  const pendingCancelCount = orders.filter(
+    (o) => o.cancel_request_status === 'Pending' && o.status !== 'Dibatalkan'
+  ).length;
+
   return (
     <div className="space-y-6">
       <div>
@@ -137,9 +164,20 @@ export function OrderStatusPage({
           Pemantauan Status Pengerjaan Cucian
         </h1>
         <p className="text-sm text-slate-600 mt-0.5">
-          Pantau tahap pencucian, penyetrikaan, hingga selesai secara real-time dan perbarui progres.
+          Pantau tahap pencucian, penyetrikaan, pemberitahuan pelanggan saat selesai, serta
+          pengajuan pembatalan.
         </p>
       </div>
+
+      {isKepalaToko && pendingCancelCount > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 flex items-center gap-3 text-xs text-amber-900">
+          <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>
+            Terdapat <span className="font-bold">{pendingCancelCount}</span> pesanan dengan pengajuan
+            pembatalan yang menunggu persetujuan Anda (ditandai warna kuning di daftar kiri).
+          </span>
+        </div>
+      )}
 
       {/* Stage Overview Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -207,7 +245,7 @@ export function OrderStatusPage({
       {/* Master-Detail Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left List */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col max-h-[680px]">
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col max-h-[720px]">
           <div className="p-4 border-b border-slate-200 space-y-3">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -219,13 +257,13 @@ export function OrderStatusPage({
                 className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(['Semua', 'Cuci', 'Gosok', 'Selesai'] as const).map((tab) => (
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {(['Semua', 'Cuci', 'Gosok', 'Selesai', 'Dibatalkan'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setStageFilter(tab)}
-                  className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  className={`flex-1 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     stageFilter === tab
                       ? 'bg-white text-blue-700 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
@@ -251,14 +289,23 @@ export function OrderStatusPage({
             ) : (
               filteredOrders.map((order) => {
                 const isSelected = order.id === selectedOrderId;
-                const stageIdx = STAGES.indexOf(order.status);
+                const stageIdx =
+                  order.status === 'Dibatalkan'
+                    ? -1
+                    : STAGES.indexOf(order.status as 'Cuci' | 'Gosok' | 'Selesai');
+                const isPendingCancel = order.cancel_request_status === 'Pending';
+
                 return (
                   <button
                     key={order.id}
                     type="button"
                     onClick={() => setSelectedOrderId(order.id)}
                     className={`w-full text-left p-4 transition-colors ${
-                      isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                      isSelected
+                        ? 'bg-blue-50/70'
+                        : isPendingCancel
+                          ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                          : 'hover:bg-slate-50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -271,27 +318,36 @@ export function OrderStatusPage({
                       {order.customer_name}
                     </p>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {order.service_name} · {formatWeight(order.weight_kg)}
+                      {order.service_name} · {formatQuantity(order.weight_kg, order.service_unit_type)}
                     </p>
-                    {/* Compact 3-segment visual progress bar */}
-                    <div className="grid grid-cols-3 gap-1.5 mt-3">
-                      {STAGES.map((st, idx) => (
-                        <div key={st} className="space-y-1">
-                          <div
-                            className={`h-1.5 rounded-full ${
-                              idx <= stageIdx ? 'bg-blue-600' : 'bg-slate-200'
-                            }`}
-                          />
-                          <p
-                            className={`text-[11px] font-medium ${
-                              idx <= stageIdx ? 'text-blue-700' : 'text-slate-400'
-                            }`}
-                          >
-                            {st}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
+                    {(isPendingCancel || order.status === 'Selesai') && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        <CancelRequestBadge status={order.cancel_request_status} />
+                        {order.status === 'Selesai' && (
+                          <CustomerNotifiedBadge notified={order.customer_notified} />
+                        )}
+                      </div>
+                    )}
+                    {order.status !== 'Dibatalkan' && (
+                      <div className="grid grid-cols-3 gap-1.5 mt-3">
+                        {STAGES.map((st, idx) => (
+                          <div key={st} className="space-y-1">
+                            <div
+                              className={`h-1.5 rounded-full ${
+                                idx <= stageIdx ? 'bg-blue-600' : 'bg-slate-200'
+                              }`}
+                            />
+                            <p
+                              className={`text-[11px] font-medium ${
+                                idx <= stageIdx ? 'text-blue-700' : 'text-slate-400'
+                              }`}
+                            >
+                              {st}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </button>
                 );
               })
@@ -314,7 +370,8 @@ export function OrderStatusPage({
                 Pilih salah satu pesanan di sebelah kiri
               </p>
               <p className="text-xs text-slate-500 mt-1">
-                Detail cucian, timeline progres, dan tombol pembaruan status akan tampil di sini.
+                Detail cucian, timeline progres, opsi batal, dan pemberitahuan pelanggan tampil di
+                sini.
               </p>
             </div>
           ) : (
@@ -333,60 +390,159 @@ export function OrderStatusPage({
                     {formatDateTime(detailOrder.estimated_finish_date)}
                   </p>
                 </div>
-                <OrderStatusBadge status={detailOrder.status} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <OrderStatusBadge status={detailOrder.status} />
+                  {detailOrder.status !== 'Dibatalkan' &&
+                    detailOrder.cancel_request_status !== 'Pending' && (
+                      <button
+                        type="button"
+                        onClick={() => setCancelTarget(detailOrder)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>{isKepalaToko ? 'Batalkan Pesanan' : 'Ajukan Batal'}</span>
+                      </button>
+                    )}
+                </div>
               </div>
+
+              {/* Pending Cancel Review or Cancelled Notice */}
+              {detailOrder.status === 'Dibatalkan' && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 space-y-1.5 text-sm">
+                  <p className="font-bold text-rose-900 flex items-center gap-2">
+                    <Ban className="w-4 h-4" />
+                    <span>Pesanan Telah Dibatalkan</span>
+                  </p>
+                  {detailOrder.cancel_reason && (
+                    <p className="text-xs text-rose-800">
+                      <span className="font-semibold">Alasan:</span> {detailOrder.cancel_reason}
+                    </p>
+                  )}
+                  <p className="text-xs text-rose-700">
+                    Disetujui/diproses oleh: {detailOrder.cancel_reviewed_by_name || 'Kepala Toko'}
+                    {detailOrder.cancel_review_note
+                      ? ` (${detailOrder.cancel_review_note})`
+                      : ''}
+                  </p>
+                </div>
+              )}
+
+              {detailOrder.status !== 'Dibatalkan' &&
+                detailOrder.cancel_request_status === 'Pending' && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                        <ShieldAlert className="w-4 h-4" />
+                        <span>Menunggu Persetujuan Pembatalan dari Owner</span>
+                      </p>
+                      <p className="text-xs text-amber-800">
+                        Diajukan oleh{' '}
+                        <span className="font-semibold">
+                          {detailOrder.cancel_requested_by_name || 'Pegawai'}
+                        </span>
+                        : &ldquo;{detailOrder.cancel_reason}&rdquo;
+                      </p>
+                    </div>
+                    {isKepalaToko && (
+                      <button
+                        type="button"
+                        onClick={() => setCancelTarget(detailOrder)}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg whitespace-nowrap shrink-0"
+                      >
+                        Setujui / Tolak Batal
+                      </button>
+                    )}
+                  </div>
+                )}
 
               {/* Interactive Timeline Progress */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                <p className="text-xs font-semibold text-slate-600">
-                  Pilih Tahap Pengerjaan Terbaru
-                </p>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {STAGES.map((stage, idx) => {
-                    const currentIdx = STAGES.indexOf(detailOrder.status);
-                    const isCompletedOrCurrent = idx <= currentIdx;
-                    const isCurrent = detailOrder.status === stage;
-                    const Icon =
-                      stage === 'Cuci' ? Droplets : stage === 'Gosok' ? Flame : CheckCircle2;
+              {detailOrder.status !== 'Dibatalkan' && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                  <p className="text-xs font-semibold text-slate-600">
+                    Pilih Tahap Pengerjaan Terbaru
+                  </p>
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {STAGES.map((stage, idx) => {
+                      const currentIdx = STAGES.indexOf(
+                        detailOrder.status as 'Cuci' | 'Gosok' | 'Selesai'
+                      );
+                      const isCompletedOrCurrent = idx <= currentIdx;
+                      const isCurrent = detailOrder.status === stage;
+                      const Icon =
+                        stage === 'Cuci' ? Droplets : stage === 'Gosok' ? Flame : CheckCircle2;
 
-                    return (
-                      <button
-                        key={stage}
-                        type="button"
-                        disabled={updatingStatus}
-                        onClick={() => handleSetStage(stage)}
-                        className={`p-3 rounded-xl border text-left transition-colors ${
-                          isCurrent
-                            ? 'bg-blue-600 text-white border-blue-600'
-                            : isCompletedOrCurrent
-                              ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
-                              : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <Icon className="w-4 h-4" />
-                          <span className="text-[11px] font-mono">0{idx + 1}</span>
-                        </div>
-                        <p className="text-sm font-semibold mt-2">{stage}</p>
-                        <p
-                          className={`text-[11px] mt-0.5 ${
-                            isCurrent ? 'text-blue-100' : 'text-slate-500'
+                      return (
+                        <button
+                          key={stage}
+                          type="button"
+                          disabled={updatingStatus}
+                          onClick={() => handleSetStage(stage)}
+                          className={`p-3 rounded-xl border text-left transition-colors ${
+                            isCurrent
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : isCompletedOrCurrent
+                                ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300'
                           }`}
                         >
-                          {isCurrent ? 'Status saat ini' : 'Klik untuk ubah'}
-                        </p>
-                      </button>
-                    );
-                  })}
+                          <div className="flex items-center justify-between">
+                            <Icon className="w-4 h-4" />
+                            <span className="text-[11px] font-mono">0{idx + 1}</span>
+                          </div>
+                          <p className="text-sm font-semibold mt-2">{stage}</p>
+                          <p
+                            className={`text-[11px] mt-0.5 ${
+                              isCurrent ? 'text-blue-100' : 'text-slate-500'
+                            }`}
+                          >
+                            {isCurrent ? 'Status saat ini' : 'Klik untuk ubah'}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="text"
+                    value={noteInput}
+                    onChange={(e) => setNoteInput(e.target.value)}
+                    placeholder="Tambahkan catatan opsional sebelum menekan tahap di atas..."
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
                 </div>
-                <input
-                  type="text"
-                  value={noteInput}
-                  onChange={(e) => setNoteInput(e.target.value)}
-                  placeholder="Tambahkan catatan opsional sebelum menekan tahap di atas..."
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
+              )}
+
+              {/* Selesai Customer Contact Notification Box */}
+              {detailOrder.status === 'Selesai' && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-emerald-950">
+                        Pemberitahuan ke Kontak Pelanggan
+                      </span>
+                      <CustomerNotifiedBadge notified={detailOrder.customer_notified} />
+                    </div>
+                    <p className="text-xs text-emerald-800">
+                      {detailOrder.customer_notified === 1
+                        ? `Pelanggan telah diberitahu${
+                            detailOrder.customer_notified_at
+                              ? ` pada ${formatDateTime(detailOrder.customer_notified_at)}`
+                              : ''
+                          }.`
+                        : detailOrder.customer_notified === 2
+                          ? 'Pemberitahuan ke pelanggan ditandai tidak perlu / dilewati.'
+                          : 'Belum ada pemberitahuan ke kontak pelanggan. Kirim info atau tandai jika tidak perlu.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNotifyTarget(detailOrder)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                    <span>Kirim / Atur Info Cust</span>
+                  </button>
+                </div>
+              )}
 
               {/* Detail Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
@@ -408,14 +564,16 @@ export function OrderStatusPage({
 
                 <div className="border border-slate-200 rounded-xl p-4 space-y-2">
                   <p className="text-xs font-semibold text-slate-500">Detail Cucian</p>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-slate-600">Layanan</span>
-                    <span className="font-medium text-slate-900">{detailOrder.service_name}</span>
+                    <span className="font-medium text-slate-900 text-right">
+                      {detailOrder.service_name}
+                    </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Berat</span>
+                    <span className="text-slate-600">Jumlah / Berat</span>
                     <span className="font-mono tabular-nums text-slate-900">
-                      {formatWeight(detailOrder.weight_kg)}
+                      {formatQuantity(detailOrder.weight_kg, detailOrder.service_unit_type)}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -476,6 +634,35 @@ export function OrderStatusPage({
           )}
         </div>
       </div>
+
+      {cancelTarget && (
+        <CancelOrderModal
+          order={cancelTarget}
+          user={user}
+          token={token}
+          onClose={() => setCancelTarget(null)}
+          onCompleted={async (updated, msg) => {
+            await refreshDetail(updated.id);
+            setCancelTarget(null);
+            onSuccess(msg);
+          }}
+          onError={onError}
+        />
+      )}
+
+      {notifyTarget && (
+        <NotifyCustomerModal
+          order={notifyTarget}
+          token={token}
+          onClose={() => setNotifyTarget(null)}
+          onUpdated={async (updated, msg) => {
+            await refreshDetail(updated.id);
+            setNotifyTarget(null);
+            onSuccess(msg);
+          }}
+          onError={onError}
+        />
+      )}
     </div>
   );
 }

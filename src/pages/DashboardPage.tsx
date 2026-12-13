@@ -6,6 +6,7 @@ import {
   Flame,
   Plus,
   Scale,
+  ShieldAlert,
   ShoppingBag,
   Users,
   Wallet,
@@ -21,10 +22,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
+import {
+  CancelRequestBadge,
+  OrderStatusBadge,
+  PaymentStatusBadge,
+} from '../components/StatusBadge';
 import { apiFetch } from '../services/api';
 import type { DashboardResponse, PageId, User } from '../types/laundry';
-import { formatDateTime, formatRupiah, formatWeight } from '../utils/format';
+import { formatDateTime, formatQuantity, formatRupiah, formatWeight } from '../utils/format';
 
 interface DashboardPageProps {
   token: string;
@@ -115,7 +120,10 @@ export function DashboardPage({
       : {
           label: 'Berat Cucian Hari Ini',
           value: stats ? formatWeight(stats.todayWeightKg) : '-',
-          sub: 'Total beban cucian masuk',
+          sub:
+            stats && (stats.todaySatuanCount ?? 0) > 0
+              ? `+ ${stats.todaySatuanCount} item satuan hari ini`
+              : 'Total beban cucian masuk',
           icon: Scale,
           iconBg: 'bg-slate-100 text-slate-700 border-slate-200',
         },
@@ -153,6 +161,32 @@ export function DashboardPage({
           )}
         </div>
       </div>
+
+      {isKepalaToko && (stats?.pendingCancelCount ?? 0) > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-amber-100 text-amber-800 shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-amber-950">
+                {stats?.pendingCancelCount} Pengajuan Pembatalan Menunggu Persetujuan
+              </p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Pegawai lapangan mengajukan pembatalan pesanan. Buka Kelola Pesanan untuk meninjau
+                alasan dan memberi keputusan.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('orders')}
+            className="px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            Tinjau di Kelola Pesanan
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
@@ -312,7 +346,7 @@ export function DashboardPage({
                 <th className="py-3 px-4">Pelanggan</th>
                 <th className="py-3 px-4">Layanan</th>
                 <th className="py-3 px-4">Tanggal Masuk</th>
-                <th className="py-3 px-4 text-right">Berat</th>
+                <th className="py-3 px-4 text-right">Berat / Satuan</th>
                 <th className="py-3 px-4 text-right">Total</th>
                 <th className="py-3 px-4">Pembayaran</th>
                 <th className="py-3 px-4">Status</th>
@@ -352,7 +386,7 @@ export function DashboardPage({
                       {formatDateTime(order.entry_date)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
-                      {formatWeight(order.weight_kg)}
+                      {formatQuantity(order.weight_kg, order.service_unit_type)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
                       {formatRupiah(order.total_amount)}
@@ -361,7 +395,10 @@ export function DashboardPage({
                       <PaymentStatusBadge status={order.payment_status} />
                     </td>
                     <td className="py-3 px-4">
-                      <OrderStatusBadge status={order.status} />
+                      <div className="flex flex-col items-start gap-1">
+                        <OrderStatusBadge status={order.status} />
+                        <CancelRequestBadge status={order.cancel_request_status} />
+                      </div>
                     </td>
                   </tr>
                 ))

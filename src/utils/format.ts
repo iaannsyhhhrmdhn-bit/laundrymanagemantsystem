@@ -14,6 +14,39 @@ export function formatWeight(kg: number): string {
   }).format(kg)} kg`;
 }
 
+export function formatUnitLabel(unitType?: string): string {
+  if (unitType === 'pcs') return 'pcs';
+  if (unitType === 'pasang') return 'pasang';
+  return 'kg';
+}
+
+export function formatQuantity(qty: number, unitType?: string): string {
+  const unit = formatUnitLabel(unitType);
+  if (unit === 'kg') {
+    return formatWeight(qty);
+  }
+  return `${new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1,
+  }).format(qty)} ${unit}`;
+}
+
+export function formatWhatsAppPhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 8) return null;
+  if (digits.startsWith('0')) {
+    return `62${digits.slice(1)}`;
+  }
+  if (digits.startsWith('62')) {
+    return digits;
+  }
+  if (digits.startsWith('8')) {
+    return `62${digits}`;
+  }
+  return digits;
+}
+
 export function formatDateTime(dateStr: string | null | undefined): string {
   if (!dateStr) return '-';
   const normalized = dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T');

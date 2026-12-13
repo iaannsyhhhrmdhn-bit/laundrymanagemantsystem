@@ -471,6 +471,7 @@ export default function App() {
                 setActivePage('orders');
               }}
               onNavigate={handleNavigate}
+              onSuccess={showSuccess}
               onError={showError}
             />
           )}
@@ -493,6 +494,7 @@ export default function App() {
           {activePage === 'order-status' && (
             <OrderStatusPage
               token={token}
+              user={user}
               refreshTick={refreshTick}
               onSuccess={(msg) => {
                 showSuccess(msg);
@@ -530,6 +532,7 @@ export default function App() {
       {selectedOrderId && (
         <OrderDetailModal
           orderId={selectedOrderId}
+          user={user}
           token={token}
           onClose={() => setSelectedOrderId(null)}
           onStatusUpdated={(_updatedOrder, msg) => {

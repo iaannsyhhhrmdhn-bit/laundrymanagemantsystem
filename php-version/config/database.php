@@ -73,12 +73,25 @@ function get_db(): PDO
         try {
             $cols = $pdo->query('SHOW COLUMNS FROM `orders`')->fetchAll();
             $hasSnapshot = false;
+            $hasCancelCols = false;
+            $hasNotifyCols = false;
+            $statusHasCancelled = false;
             $customerIdNotNull = false;
             foreach ($cols as $col) {
-                if (($col['Field'] ?? '') === 'customer_name_snapshot') {
+                $field = (string) ($col['Field'] ?? '');
+                if ($field === 'customer_name_snapshot') {
                     $hasSnapshot = true;
                 }
-                if (($col['Field'] ?? '') === 'customer_id' && strtoupper((string) ($col['Null'] ?? '')) === 'NO') {
+                if ($field === 'cancel_request_status') {
+                    $hasCancelCols = true;
+                }
+                if ($field === 'customer_notified') {
+                    $hasNotifyCols = true;
+                }
+                if ($field === 'status' && str_contains((string) ($col['Type'] ?? ''), 'Dibatalkan')) {
+                    $statusHasCancelled = true;
+                }
+                if ($field === 'customer_id' && strtoupper((string) ($col['Null'] ?? '')) === 'NO') {
                     $customerIdNotNull = true;
                 }
             }
@@ -99,6 +112,95 @@ function get_db(): PDO
                          o.customer_address_snapshot = COALESCE(c.address, '')"
                 );
             }
+            if (!$statusHasCancelled) {
+                $pdo->exec(
+                    "ALTER TABLE `orders`
+                     MODIFY `status` ENUM('Cuci', 'Gosok', 'Selesai', 'Dibatalkan') NOT NULL DEFAULT 'Cuci'"
+                );
+            }
+            if (!$hasCancelCols) {
+                $pdo->exec(
+                    "ALTER TABLE `orders`
+                     ADD COLUMN `cancel_request_status` ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None' AFTER `notes`,
+                     ADD COLUMN `cancel_reason` TEXT NULL AFTER `cancel_request_status`,
+                     ADD COLUMN `cancel_requested_by` INT UNSIGNED NULL AFTER `cancel_reason`,
+                     ADD COLUMN `cancel_requested_by_name` VARCHAR(120) NOT NULL DEFAULT '' AFTER `cancel_requested_by`,
+                     ADD COLUMN `cancel_requested_at` DATETIME NULL AFTER `cancel_requested_by_name`,
+                     ADD COLUMN `cancel_reviewed_by_name` VARCHAR(120) NOT NULL DEFAULT '' AFTER `cancel_requested_at`,
+                     ADD COLUMN `cancel_review_note` VARCHAR(255) NOT NULL DEFAULT '' AFTER `cancel_reviewed_by_name`,
+                     ADD COLUMN `cancel_reviewed_at` DATETIME NULL AFTER `cancel_review_note`"
+                );
+            }
+            if (!$hasNotifyCols) {
+                $pdo->exec(
+                    "ALTER TABLE `orders`
+                     ADD COLUMN `customer_notified` TINYINT(1) NOT NULL DEFAULT 0 AFTER `cancel_reviewed_at`,
+                     ADD COLUMN `customer_notified_at` DATETIME NULL AFTER `customer_notified`"
+                );
+            }
+
+            // Migrasi ENUM status_history agar mendukung Dibatalkan
+            $histCols = $pdo->query('SHOW COLUMNS FROM `status_history`')->fetchAll();
+            $histHasCancelled = false;
+            foreach ($histCols as $hc) {
+                if (($hc['Field'] ?? '') === 'new_status' && str_contains((string) ($hc['Type'] ?? ''), 'Dibatalkan')) {
+                    $histHasCancelled = true;
+                }
+            }
+            if (!$histHasCancelled) {
+                $pdo->exec(
+                    "ALTER TABLE `status_history`
+                     MODIFY `previous_status` ENUM('Cuci', 'Gosok', 'Selesai', 'Dibatalkan') NULL,
+                     MODIFY `new_status` ENUM('Cuci', 'Gosok', 'Selesai', 'Dibatalkan') NOT NULL"
+                );
+            }
+
+            // Migrasi kolom category & unit_type pada tabel services + pastikan 20 layanan tersedia
+            $svcCols = $pdo->query('SHOW COLUMNS FROM `services`')->fetchAll();
+            $hasCategory = false;
+            foreach ($svcCols as $sc) {
+                if (($sc['Field'] ?? '') === 'category') {
+                    $hasCategory = true;
+                }
+            }
+            if (!$hasCategory) {
+                $pdo->exec(
+                    "ALTER TABLE `services`
+                     ADD COLUMN `category` VARCHAR(60) NOT NULL DEFAULT 'Kiloan' AFTER `name`,
+                     ADD COLUMN `unit_type` ENUM('kg', 'pcs', 'pasang') NOT NULL DEFAULT 'kg' AFTER `category`"
+                );
+            }
+
+            $builtInServices = [
+                ['Cuci Komplit Reguler', 'Kiloan', 'kg', 25000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum'],
+                ['Cuci Komplit Ekspres', 'Kiloan', 'kg', 38000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap'],
+                ['Cuci Kering Lipat', 'Kiloan', 'kg', 18000, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi'],
+                ['Setrika Saja', 'Kiloan', 'kg', 16000, 24, 'Setrika uap halus dengan pelicin pakaian'],
+                ['Bedcover & Selimut', 'Kiloan', 'kg', 50000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau'],
+                ['Karpet Kecil / Sajadah', 'Karpet', 'pcs', 35000, 72, 'Cuci bersih satuan karpet kecil, keset tebal, atau sajadah'],
+                ['Karpet Standar (Ruang Tamu)', 'Karpet', 'pcs', 65000, 72, 'Cuci & vakum karpet ruang tamu ukuran standar'],
+                ['Karpet Besar / Tebal', 'Karpet', 'pcs', 95000, 72, 'Cuci mendalam karpet bulu tebal atau ukuran jumbo anti-jamur'],
+                ['Cuci Tas Harian / Ransel', 'Tas & Sepatu', 'pcs', 35000, 48, 'Cuci satuan tas ransel, tas sekolah, atau selempang'],
+                ['Cuci Tas Besar / Koper Kain', 'Tas & Sepatu', 'pcs', 60000, 72, 'Cuci & perawatan tas gunung, travel bag, atau koper kain'],
+                ['Cuci Sepatu Reguler / Sneakers', 'Tas & Sepatu', 'pasang', 35000, 48, 'Pembersihan menyeluruh sepatu kanvas, sneakers, dan olahraga'],
+                ['Cuci Sepatu Deep Clean / Boots', 'Tas & Sepatu', 'pasang', 55000, 72, 'Perawatan detail sepatu kulit, suede, atau boots beserta deodorizer'],
+                ['Gorden Kecil', 'Gorden', 'pcs', 25000, 48, 'Cuci & setrika uap gorden jendela kecil / vitrase ringan'],
+                ['Gorden Pendek', 'Gorden', 'pcs', 30000, 48, 'Cuci & setrika uap gorden ukuran pendek'],
+                ['Gorden Panjang', 'Gorden', 'pcs', 45000, 48, 'Cuci & setrika uap gorden panjang sebatas lantai'],
+                ['Gorden Besar', 'Gorden', 'pcs', 55000, 72, 'Cuci gorden kain tebal / blackout ukuran lebar & besar'],
+                ['Boneka Kecil', 'Boneka', 'pcs', 15000, 48, 'Cuci higienis boneka ukuran kecil (< 30 cm) + pengeringan lembut'],
+                ['Boneka Pendek', 'Boneka', 'pcs', 25000, 48, 'Cuci higienis boneka ukuran sedang / pendek (30-50 cm)'],
+                ['Boneka Panjang', 'Boneka', 'pcs', 35000, 48, 'Cuci higienis boneka panjang / guling karakter (> 50 cm)'],
+                ['Boneka Besar', 'Boneka', 'pcs', 45000, 72, 'Cuci boneka ukuran jumbo (> 75 cm) dengan anti-tungau'],
+            ];
+            $insSvcStmt = $pdo->prepare(
+                'INSERT IGNORE INTO `services` (`name`, `category`, `unit_type`, `price_per_kg`, `estimated_hours`, `description`, `is_active`)
+                 VALUES (?, ?, ?, ?, ?, ?, 1)'
+            );
+            foreach ($builtInServices as $svcRow) {
+                $insSvcStmt->execute($svcRow);
+            }
+
             if ($customerIdNotNull) {
                 try {
                     $pdo->exec('ALTER TABLE `orders` DROP FOREIGN KEY `fk_orders_customer`');
@@ -113,12 +215,12 @@ function get_db(): PDO
                 );
             }
 
-            // Pulihkan pelanggan jika ada pesanan aktif yang kehilangan tautan pelanggan
+            // Pulihkan pelanggan jika ada pesanan aktif (Cuci/Gosok) yang kehilangan tautan pelanggan
             $orphanOrders = $pdo->query(
                 "SELECT id, customer_code_snapshot, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot
                  FROM `orders`
                  WHERE `customer_id` IS NULL
-                   AND `status` <> 'Selesai'
+                   AND `status` IN ('Cuci', 'Gosok')
                    AND TRIM(COALESCE(`customer_name_snapshot`, '')) <> ''"
             )->fetchAll();
 
@@ -157,14 +259,14 @@ function get_db(): PDO
                 }
             }
 
-            // Bersihkan riwayat pesanan selesai yang pelanggannya sudah terhapus (sisa data lama)
-            $orphanFinishedCount = (int) $pdo->query("SELECT COUNT(*) FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai'")->fetchColumn();
+            // Bersihkan riwayat pesanan selesai/dibatalkan yang pelanggannya sudah terhapus (sisa data lama)
+            $orphanFinishedCount = (int) $pdo->query("SELECT COUNT(*) FROM `orders` WHERE `customer_id` IS NULL AND `status` IN ('Selesai', 'Dibatalkan')")->fetchColumn();
             if ($orphanFinishedCount > 0) {
                 $pdo->beginTransaction();
                 try {
-                    $pdo->exec("DELETE FROM `status_history` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai')");
-                    $pdo->exec("DELETE FROM `payments` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai')");
-                    $pdo->exec("DELETE FROM `orders` WHERE `customer_id` IS NULL AND `status` = 'Selesai'");
+                    $pdo->exec("DELETE FROM `status_history` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `customer_id` IS NULL AND `status` IN ('Selesai', 'Dibatalkan'))");
+                    $pdo->exec("DELETE FROM `payments` WHERE `order_id` IN (SELECT `id` FROM `orders` WHERE `customer_id` IS NULL AND `status` IN ('Selesai', 'Dibatalkan'))");
+                    $pdo->exec("DELETE FROM `orders` WHERE `customer_id` IS NULL AND `status` IN ('Selesai', 'Dibatalkan')");
                     $pdo->commit();
                 } catch (Throwable $ignored) {
                     if ($pdo->inTransaction()) {

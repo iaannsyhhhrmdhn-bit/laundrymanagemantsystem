@@ -14,10 +14,12 @@ if ($orderId <= 0) {
 $stmt = $pdo->prepare(
     "SELECT o.*,
             COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+            s.unit_type AS service_unit_type,
             COALESCE(p.payment_method, 'Tunai') AS payment_method,
             COALESCE(p.payment_status, 'Lunas') AS payment_status
      FROM orders o
      LEFT JOIN customers c ON c.id = o.customer_id
+     JOIN services s ON s.id = o.service_id
      LEFT JOIN payments p ON p.order_id = o.id
      WHERE o.id = ? LIMIT 1"
 );
@@ -29,7 +31,23 @@ if (!$order) {
     redirect('orders.php');
 }
 
-$services = $pdo->query('SELECT id, name, price_per_kg FROM services WHERE is_active = 1 ORDER BY id ASC')->fetchAll();
+if ($order['status'] === 'Dibatalkan') {
+    set_flash('error', 'Pesanan yang sudah dibatalkan tidak dapat diubah.');
+    redirect("order_detail.php?id={$orderId}");
+}
+
+$services = $pdo->query('SELECT id, name, category, unit_type, price_per_kg FROM services WHERE is_active = 1 ORDER BY id ASC')->fetchAll();
+$groupedServices = [];
+foreach (['Kiloan', 'Karpet', 'Tas & Sepatu', 'Gorden', 'Boneka'] as $cat) {
+    $groupedServices[$cat] = [];
+}
+foreach ($services as $s) {
+    $cat = (string) ($s['category'] ?? 'Kiloan');
+    if (!isset($groupedServices[$cat])) {
+        $groupedServices[$cat] = [];
+    }
+    $groupedServices[$cat][] = $s;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verify_csrf()) {
@@ -54,7 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $estTs = strtotime($estInput);
 
     if ($serviceId <= 0 || $weightKg <= 0 || $pricePerKg <= 0 || $estTs === false) {
-        set_flash('error', 'Pastikan layanan, berat, harga, dan estimasi selesai terisi dengan benar.');
+        set_flash('error', 'Pastikan layanan, jumlah/berat, harga, dan estimasi selesai terisi dengan benar.');
     } else {
         $totalAmount = (int) round($weightKg * $pricePerKg);
         $estSql = date('Y-m-d H:i:00', $estTs);
@@ -78,6 +96,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+$unitLabel = format_unit_label((string) ($order['service_unit_type'] ?? 'kg'));
 $estInputVal = date('Y-m-d\TH:i', strtotime((string) $order['estimated_finish_date']));
 $pageTitle = 'Edit Pesanan ' . $order['order_number'];
 $activeMenu = 'orders';
@@ -98,23 +117,34 @@ require __DIR__ . '/includes/layout_start.php';
       <label class="block text-sm font-medium text-slate-700 mb-1">Jenis Layanan Laundry</label>
       <select name="service_id" id="edit_service" onchange="onEditServiceChange()"
               class="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
-        <?php foreach ($services as $s): ?>
-          <option value="<?= (int) $s['id'] ?>" data-price="<?= (int) $s['price_per_kg'] ?>"
-                  <?= (int) $order['service_id'] === (int) $s['id'] ? 'selected' : '' ?>>
-            <?= e($s['name']) ?> (<?= e(format_rupiah((int) $s['price_per_kg'])) ?>/kg)
-          </option>
+        <?php foreach ($groupedServices as $catName => $items): ?>
+          <?php if (empty($items)) continue; ?>
+          <optgroup label="<?= e($catName) ?>">
+            <?php foreach ($items as $s): ?>
+              <?php $u = format_unit_label((string) ($s['unit_type'] ?? 'kg')); ?>
+              <option value="<?= (int) $s['id'] ?>" data-price="<?= (int) $s['price_per_kg'] ?>" data-unit="<?= e($u) ?>"
+                      <?= (int) $order['service_id'] === (int) $s['id'] ? 'selected' : '' ?>>
+                <?= e($s['name']) ?> (<?= e(format_rupiah((int) $s['price_per_kg'])) ?>/<?= e($u) ?>)
+              </option>
+            <?php endforeach; ?>
+          </optgroup>
         <?php endforeach; ?>
       </select>
     </div>
 
     <div class="grid grid-cols-2 gap-3">
       <div>
-        <label class="block text-sm font-medium text-slate-700 mb-1">Berat Cucian (kg)</label>
-        <input type="number" name="weight_kg" id="edit_weight" step="0.1" min="0.1" required value="<?= e($order['weight_kg']) ?>" oninput="recalcEditTotal()"
+        <label id="edit_weight_label" class="block text-sm font-medium text-slate-700 mb-1">
+          <?= $unitLabel === 'kg' ? 'Berat Cucian (kg)' : "Jumlah ({$unitLabel})" ?>
+        </label>
+        <input type="number" name="weight_kg" id="edit_weight"
+               step="<?= $unitLabel === 'kg' ? '0.1' : '1' ?>"
+               min="<?= $unitLabel === 'kg' ? '0.1' : '1' ?>"
+               required value="<?= e($order['weight_kg']) ?>" oninput="recalcEditTotal()"
                class="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
       </div>
       <div>
-        <label class="block text-sm font-medium text-slate-700 mb-1">Harga / kg (Rp)</label>
+        <label id="edit_price_label" class="block text-sm font-medium text-slate-700 mb-1">Harga / <?= e($unitLabel) ?> (Rp)</label>
         <input type="number" name="price_per_kg" id="edit_price" step="500" min="500" required value="<?= (int) $order['price_per_kg'] ?>" oninput="recalcEditTotal()"
                class="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
       </div>
@@ -168,6 +198,12 @@ require __DIR__ . '/includes/layout_start.php';
     const opt = sel.options[sel.selectedIndex];
     if (opt && opt.dataset.price) {
       document.getElementById('edit_price').value = opt.dataset.price;
+      const u = opt.dataset.unit || 'kg';
+      const wEl = document.getElementById('edit_weight');
+      document.getElementById('edit_weight_label').textContent = u === 'kg' ? 'Berat Cucian (kg)' : 'Jumlah (' + u + ')';
+      document.getElementById('edit_price_label').textContent = 'Harga / ' + u + ' (Rp)';
+      wEl.step = u === 'kg' ? '0.1' : '1';
+      wEl.min = u === 'kg' ? '0.1' : '1';
     }
     recalcEditTotal();
   }

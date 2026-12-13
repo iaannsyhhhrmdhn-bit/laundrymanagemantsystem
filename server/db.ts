@@ -4,7 +4,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 export type UserRole = 'kepala_toko' | 'pegawai';
-export type OrderStatus = 'Cuci' | 'Gosok' | 'Selesai';
+export type OrderStatus = 'Cuci' | 'Gosok' | 'Selesai' | 'Dibatalkan';
+export type CancelRequestStatus = 'None' | 'Pending' | 'Approved' | 'Rejected';
+export type ServiceUnitType = 'kg' | 'pcs' | 'pasang';
 export type PaymentStatus = 'Lunas' | 'Belum Lunas';
 
 export interface DbUser {
@@ -481,6 +483,176 @@ function formatDateOnlyOffset(daysOffset: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+export const BUILTIN_SERVICES: Array<{
+  name: string;
+  category: string;
+  unit_type: ServiceUnitType;
+  price_per_kg: number;
+  estimated_hours: number;
+  description: string;
+}> = [
+  {
+    name: 'Cuci Komplit Reguler',
+    category: 'Kiloan',
+    unit_type: 'kg',
+    price_per_kg: 25000,
+    estimated_hours: 48,
+    description: 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum',
+  },
+  {
+    name: 'Cuci Komplit Ekspres',
+    category: 'Kiloan',
+    unit_type: 'kg',
+    price_per_kg: 38000,
+    estimated_hours: 24,
+    description: 'Layanan kilat 24 jam cuci bersih dan setrika uap',
+  },
+  {
+    name: 'Cuci Kering Lipat',
+    category: 'Kiloan',
+    unit_type: 'kg',
+    price_per_kg: 18000,
+    estimated_hours: 24,
+    description: 'Cuci bersih, pengeringan higienis, dan lipat rapi',
+  },
+  {
+    name: 'Setrika Saja',
+    category: 'Kiloan',
+    unit_type: 'kg',
+    price_per_kg: 16000,
+    estimated_hours: 24,
+    description: 'Setrika uap halus dengan pelicin pakaian',
+  },
+  {
+    name: 'Bedcover & Selimut',
+    category: 'Kiloan',
+    unit_type: 'kg',
+    price_per_kg: 50000,
+    estimated_hours: 48,
+    description: 'Pencucian khusus ukuran besar dengan anti-tungau',
+  },
+  {
+    name: 'Karpet Kecil / Sajadah',
+    category: 'Karpet',
+    unit_type: 'pcs',
+    price_per_kg: 35000,
+    estimated_hours: 72,
+    description: 'Cuci bersih satuan karpet kecil, keset tebal, atau sajadah',
+  },
+  {
+    name: 'Karpet Standar (Ruang Tamu)',
+    category: 'Karpet',
+    unit_type: 'pcs',
+    price_per_kg: 65000,
+    estimated_hours: 72,
+    description: 'Cuci & vakum karpet ruang tamu ukuran standar',
+  },
+  {
+    name: 'Karpet Besar / Tebal',
+    category: 'Karpet',
+    unit_type: 'pcs',
+    price_per_kg: 95000,
+    estimated_hours: 72,
+    description: 'Cuci mendalam karpet bulu tebal atau ukuran jumbo anti-jamur',
+  },
+  {
+    name: 'Cuci Tas Harian / Ransel',
+    category: 'Tas & Sepatu',
+    unit_type: 'pcs',
+    price_per_kg: 35000,
+    estimated_hours: 48,
+    description: 'Cuci satuan tas ransel, tas sekolah, atau selempang',
+  },
+  {
+    name: 'Cuci Tas Besar / Koper Kain',
+    category: 'Tas & Sepatu',
+    unit_type: 'pcs',
+    price_per_kg: 60000,
+    estimated_hours: 72,
+    description: 'Cuci & perawatan tas gunung, travel bag, atau koper kain',
+  },
+  {
+    name: 'Cuci Sepatu Reguler / Sneakers',
+    category: 'Tas & Sepatu',
+    unit_type: 'pasang',
+    price_per_kg: 35000,
+    estimated_hours: 48,
+    description: 'Pembersihan menyeluruh sepatu kanvas, sneakers, dan olahraga',
+  },
+  {
+    name: 'Cuci Sepatu Deep Clean / Boots',
+    category: 'Tas & Sepatu',
+    unit_type: 'pasang',
+    price_per_kg: 55000,
+    estimated_hours: 72,
+    description: 'Perawatan detail sepatu kulit, suede, atau boots beserta deodorizer',
+  },
+  {
+    name: 'Gorden Kecil',
+    category: 'Gorden',
+    unit_type: 'pcs',
+    price_per_kg: 25000,
+    estimated_hours: 48,
+    description: 'Cuci & setrika uap gorden jendela kecil / vitrase ringan',
+  },
+  {
+    name: 'Gorden Pendek',
+    category: 'Gorden',
+    unit_type: 'pcs',
+    price_per_kg: 30000,
+    estimated_hours: 48,
+    description: 'Cuci & setrika uap gorden ukuran pendek',
+  },
+  {
+    name: 'Gorden Panjang',
+    category: 'Gorden',
+    unit_type: 'pcs',
+    price_per_kg: 45000,
+    estimated_hours: 48,
+    description: 'Cuci & setrika uap gorden panjang sebatas lantai',
+  },
+  {
+    name: 'Gorden Besar',
+    category: 'Gorden',
+    unit_type: 'pcs',
+    price_per_kg: 55000,
+    estimated_hours: 72,
+    description: 'Cuci gorden kain tebal / blackout ukuran lebar & besar',
+  },
+  {
+    name: 'Boneka Kecil',
+    category: 'Boneka',
+    unit_type: 'pcs',
+    price_per_kg: 15000,
+    estimated_hours: 48,
+    description: 'Cuci higienis boneka ukuran kecil (< 30 cm) + pengeringan lembut',
+  },
+  {
+    name: 'Boneka Pendek',
+    category: 'Boneka',
+    unit_type: 'pcs',
+    price_per_kg: 25000,
+    estimated_hours: 48,
+    description: 'Cuci higienis boneka ukuran sedang / pendek (30–50 cm)',
+  },
+  {
+    name: 'Boneka Panjang',
+    category: 'Boneka',
+    unit_type: 'pcs',
+    price_per_kg: 35000,
+    estimated_hours: 48,
+    description: 'Cuci higienis boneka panjang / guling karakter (> 50 cm)',
+  },
+  {
+    name: 'Boneka Besar',
+    category: 'Boneka',
+    unit_type: 'pcs',
+    price_per_kg: 45000,
+    estimated_hours: 72,
+    description: 'Cuci mendalam boneka jumbo / beruang besar anti-tungau',
+  },
+];
+
 export function initializeDatabase(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -509,6 +681,8 @@ export function initializeDatabase(): void {
     CREATE TABLE IF NOT EXISTS services (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL DEFAULT 'Kiloan',
+      unit_type TEXT NOT NULL DEFAULT 'kg',
       price_per_kg INTEGER NOT NULL,
       estimated_hours INTEGER NOT NULL DEFAULT 48,
       description TEXT NOT NULL DEFAULT '',
@@ -530,8 +704,18 @@ export function initializeDatabase(): void {
       weight_kg REAL NOT NULL,
       price_per_kg INTEGER NOT NULL,
       total_amount INTEGER NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('Cuci', 'Gosok', 'Selesai')) DEFAULT 'Cuci',
+      status TEXT NOT NULL CHECK (status IN ('Cuci', 'Gosok', 'Selesai', 'Dibatalkan')) DEFAULT 'Cuci',
       notes TEXT NOT NULL DEFAULT '',
+      cancel_request_status TEXT NOT NULL CHECK (cancel_request_status IN ('None', 'Pending', 'Approved', 'Rejected')) DEFAULT 'None',
+      cancel_reason TEXT NOT NULL DEFAULT '',
+      cancel_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      cancel_requested_by_name TEXT NOT NULL DEFAULT '',
+      cancel_requested_at TEXT,
+      cancel_reviewed_by_name TEXT NOT NULL DEFAULT '',
+      cancel_review_note TEXT NOT NULL DEFAULT '',
+      cancel_reviewed_at TEXT,
+      customer_notified INTEGER NOT NULL DEFAULT 0,
+      customer_notified_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
@@ -561,7 +745,7 @@ export function initializeDatabase(): void {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
       previous_status TEXT,
-      new_status TEXT NOT NULL CHECK (new_status IN ('Cuci', 'Gosok', 'Selesai')),
+      new_status TEXT NOT NULL CHECK (new_status IN ('Cuci', 'Gosok', 'Selesai', 'Dibatalkan')),
       changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       changed_by_name TEXT NOT NULL,
       notes TEXT NOT NULL DEFAULT '',
@@ -583,8 +767,16 @@ export function initializeDatabase(): void {
     db.exec(`UPDATE users SET password_hash = '', password_claimed = 0;`);
   }
 
-  // Migrasi aman untuk tabel orders: izinkan hapus pelanggan yang pesanannya sudah selesai
-  // sambil mempertahankan riwayat pesanan, pembayaran, dan laporan keuangan melalui snapshot
+  // Migrasi kolom category dan unit_type pada tabel services
+  const serviceCols = db.prepare(`PRAGMA table_info(services)`).all() as Array<{ name: string }>;
+  if (!serviceCols.some((c) => c.name === 'category')) {
+    db.exec(`ALTER TABLE services ADD COLUMN category TEXT NOT NULL DEFAULT 'Kiloan';`);
+  }
+  if (!serviceCols.some((c) => c.name === 'unit_type')) {
+    db.exec(`ALTER TABLE services ADD COLUMN unit_type TEXT NOT NULL DEFAULT 'kg';`);
+  }
+
+  // Migrasi aman untuk tabel orders (snapshot pelanggan + status 'Dibatalkan' + pembatalan + notifikasi)
   const orderCols = db.prepare(`PRAGMA table_info(orders)`).all() as Array<{
     name: string;
     notnull: number;
@@ -595,14 +787,51 @@ export function initializeDatabase(): void {
   const orderTableSql = orderTableSqlRow?.sql ?? '';
   const customerIdCol = orderCols.find((c) => c.name === 'customer_id');
   const hasSnapshotCols = orderCols.some((c) => c.name === 'customer_name_snapshot');
-  const needsOrderCustomerMigration =
+  const hasCancelCols = orderCols.some((c) => c.name === 'cancel_request_status');
+  const hasNotifiedCols = orderCols.some((c) => c.name === 'customer_notified');
+  const hasCancelledStatusCheck = orderTableSql.includes("'Dibatalkan'");
+
+  const needsOrderMigration =
     !hasSnapshotCols ||
+    !hasCancelCols ||
+    !hasNotifiedCols ||
+    !hasCancelledStatusCheck ||
     Boolean(customerIdCol && Number(customerIdCol.notnull) === 1) ||
     /customer_id[^,\n]*ON DELETE RESTRICT/i.test(orderTableSql);
 
-  if (needsOrderCustomerMigration) {
+  if (needsOrderMigration) {
     db.pragma('foreign_keys = OFF');
     try {
+      const selectSnapCode = hasSnapshotCols
+        ? `COALESCE(NULLIF(o.customer_code_snapshot, ''), c.customer_code, '')`
+        : `COALESCE(c.customer_code, '')`;
+      const selectSnapName = hasSnapshotCols
+        ? `COALESCE(NULLIF(o.customer_name_snapshot, ''), c.name, '')`
+        : `COALESCE(c.name, '')`;
+      const selectSnapPhone = hasSnapshotCols
+        ? `COALESCE(NULLIF(o.customer_phone_snapshot, ''), c.phone, '')`
+        : `COALESCE(c.phone, '')`;
+      const selectSnapAddr = hasSnapshotCols
+        ? `COALESCE(NULLIF(o.customer_address_snapshot, ''), c.address, '')`
+        : `COALESCE(c.address, '')`;
+
+      const selectCancelReqStatus = hasCancelCols
+        ? `COALESCE(o.cancel_request_status, 'None')`
+        : `'None'`;
+      const selectCancelReason = hasCancelCols ? `COALESCE(o.cancel_reason, '')` : `''`;
+      const selectCancelReqBy = hasCancelCols ? `o.cancel_requested_by` : `NULL`;
+      const selectCancelReqByName = hasCancelCols
+        ? `COALESCE(o.cancel_requested_by_name, '')`
+        : `''`;
+      const selectCancelReqAt = hasCancelCols ? `o.cancel_requested_at` : `NULL`;
+      const selectCancelRevByName = hasCancelCols
+        ? `COALESCE(o.cancel_reviewed_by_name, '')`
+        : `''`;
+      const selectCancelRevNote = hasCancelCols ? `COALESCE(o.cancel_review_note, '')` : `''`;
+      const selectCancelRevAt = hasCancelCols ? `o.cancel_reviewed_at` : `NULL`;
+      const selectCustNotified = hasNotifiedCols ? `COALESCE(o.customer_notified, 0)` : `0`;
+      const selectCustNotifiedAt = hasNotifiedCols ? `o.customer_notified_at` : `NULL`;
+
       const migrateOrdersTx = db.transaction(() => {
         db.exec(`
           CREATE TABLE orders_new (
@@ -620,8 +849,18 @@ export function initializeDatabase(): void {
             weight_kg REAL NOT NULL,
             price_per_kg INTEGER NOT NULL,
             total_amount INTEGER NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('Cuci', 'Gosok', 'Selesai')) DEFAULT 'Cuci',
+            status TEXT NOT NULL CHECK (status IN ('Cuci', 'Gosok', 'Selesai', 'Dibatalkan')) DEFAULT 'Cuci',
             notes TEXT NOT NULL DEFAULT '',
+            cancel_request_status TEXT NOT NULL CHECK (cancel_request_status IN ('None', 'Pending', 'Approved', 'Rejected')) DEFAULT 'None',
+            cancel_reason TEXT NOT NULL DEFAULT '',
+            cancel_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            cancel_requested_by_name TEXT NOT NULL DEFAULT '',
+            cancel_requested_at TEXT,
+            cancel_reviewed_by_name TEXT NOT NULL DEFAULT '',
+            cancel_review_note TEXT NOT NULL DEFAULT '',
+            cancel_reviewed_at TEXT,
+            customer_notified INTEGER NOT NULL DEFAULT 0,
+            customer_notified_at TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
           );
@@ -632,16 +871,20 @@ export function initializeDatabase(): void {
             customer_phone_snapshot, customer_address_snapshot,
             service_id, created_by, entry_date, estimated_finish_date,
             weight_kg, price_per_kg, total_amount, status, notes,
+            cancel_request_status, cancel_reason, cancel_requested_by,
+            cancel_requested_by_name, cancel_requested_at,
+            cancel_reviewed_by_name, cancel_review_note, cancel_reviewed_at,
+            customer_notified, customer_notified_at,
             created_at, updated_at
           )
           SELECT
             o.id,
             o.order_number,
             o.customer_id,
-            COALESCE(c.customer_code, ''),
-            COALESCE(c.name, ''),
-            COALESCE(c.phone, ''),
-            COALESCE(c.address, ''),
+            ${selectSnapCode},
+            ${selectSnapName},
+            ${selectSnapPhone},
+            ${selectSnapAddr},
             o.service_id,
             o.created_by,
             o.entry_date,
@@ -651,6 +894,16 @@ export function initializeDatabase(): void {
             o.total_amount,
             o.status,
             o.notes,
+            ${selectCancelReqStatus},
+            ${selectCancelReason},
+            ${selectCancelReqBy},
+            ${selectCancelReqByName},
+            ${selectCancelReqAt},
+            ${selectCancelRevByName},
+            ${selectCancelRevNote},
+            ${selectCancelRevAt},
+            ${selectCustNotified},
+            ${selectCustNotifiedAt},
             o.created_at,
             o.updated_at
           FROM orders o
@@ -675,16 +928,74 @@ export function initializeDatabase(): void {
     }
   }
 
+  // Migrasi status_history agar mendukung status 'Dibatalkan'
+  const historySqlRow = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'status_history'`)
+    .get() as { sql?: string } | undefined;
+  const historySql = historySqlRow?.sql ?? '';
+  if (!historySql.includes("'Dibatalkan'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateHistoryTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE status_history_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+            previous_status TEXT,
+            new_status TEXT NOT NULL CHECK (new_status IN ('Cuci', 'Gosok', 'Selesai', 'Dibatalkan')),
+            changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            changed_by_name TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            changed_at TEXT NOT NULL
+          );
+
+          INSERT INTO status_history_new (id, order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+          SELECT id, order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at
+          FROM status_history;
+
+          DROP TABLE status_history;
+          ALTER TABLE status_history_new RENAME TO status_history;
+          CREATE INDEX IF NOT EXISTS idx_status_history_order ON status_history(order_id);
+        `);
+      });
+      migrateHistoryTx();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
+
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
   if (Number(userCount.count) === 0) {
     seedInitialData();
   } else {
+    // Pastikan seluruh katalog layanan (kiloan & satuan: karpet, tas, sepatu, gorden, boneka) selalu tersedia
+    db.transaction(() => {
+      const upsertStmt = db.prepare(
+        `INSERT OR IGNORE INTO services (name, category, unit_type, price_per_kg, estimated_hours, description, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, 1)`
+      );
+      const syncMetaStmt = db.prepare(
+        `UPDATE services SET category = ?, unit_type = ? WHERE name = ?`
+      );
+      for (const svc of BUILTIN_SERVICES) {
+        upsertStmt.run(
+          svc.name,
+          svc.category,
+          svc.unit_type,
+          svc.price_per_kg,
+          svc.estimated_hours,
+          svc.description
+        );
+        syncMetaStmt.run(svc.category, svc.unit_type, svc.name);
+      }
+    })();
+
     // Pastikan pelanggan dari pesanan yang masih berjalan (Cuci/Gosok) selalu ada di tabel customers
     const orphanActiveOrders = db
       .prepare(
         `SELECT DISTINCT customer_code_snapshot, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot
          FROM orders
-         WHERE customer_id IS NULL AND status != 'Selesai' AND trim(customer_name_snapshot) != ''`
+         WHERE customer_id IS NULL AND status IN ('Cuci', 'Gosok') AND trim(customer_name_snapshot) != ''`
       )
       .all() as Array<{
       customer_code_snapshot: string;
@@ -835,22 +1146,29 @@ function seedInitialData(): void {
     const pegawaiId = Number(pegawaiResult.lastInsertRowid);
 
     const insertService = db.prepare(`
-      INSERT INTO services (name, price_per_kg, estimated_hours, description)
-      VALUES (?, ?, ?, ?)
+      INSERT OR IGNORE INTO services (name, category, unit_type, price_per_kg, estimated_hours, description)
+      VALUES (?, ?, ?, ?, ?, ?)
     `);
-
-    const services = [
-      ['Cuci Komplit Reguler', 25000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum'],
-      ['Cuci Komplit Ekspres', 38000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap'],
-      ['Cuci Kering Lipat', 18000, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi'],
-      ['Setrika Saja', 16000, 24, 'Setrika uap halus dengan pelicin pakaian'],
-      ['Bedcover & Selimut', 50000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau'],
-    ] as const;
+    const findService = db.prepare(`SELECT id FROM services WHERE name = ? LIMIT 1`);
 
     const serviceIds: number[] = [];
-    for (const s of services) {
-      const res = insertService.run(s[0], s[1], s[2], s[3]);
-      serviceIds.push(Number(res.lastInsertRowid));
+    for (const s of BUILTIN_SERVICES) {
+      const res = insertService.run(
+        s.name,
+        s.category,
+        s.unit_type,
+        s.price_per_kg,
+        s.estimated_hours,
+        s.description
+      );
+      if (Number(res.changes) > 0) {
+        serviceIds.push(Number(res.lastInsertRowid));
+      } else {
+        const existingRow = findService.get(s.name) as { id: number } | undefined;
+        if (existingRow) {
+          serviceIds.push(Number(existingRow.id));
+        }
+      }
     }
 
     const insertCustomer = db.prepare(`
@@ -1011,9 +1329,9 @@ function seedInitialData(): void {
     ];
 
     for (const o of seedOrders) {
-      const svc = services[o.svcIdx];
-      const pricePerKg = svc[1];
-      const estHours = svc[2];
+      const svc = BUILTIN_SERVICES[o.svcIdx];
+      const pricePerKg = svc.price_per_kg;
+      const estHours = svc.estimated_hours;
       const totalAmount = Math.round(o.weight * pricePerKg);
 
       const entryStr = formatDateOffset(o.dayOffset, o.hour, o.min);

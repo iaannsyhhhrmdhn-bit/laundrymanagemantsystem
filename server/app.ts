@@ -180,6 +180,40 @@ function resolvePeriodRange(
   return { start: monthStart, end: today };
 }
 
+const ORDER_SELECT_COLUMNS = `
+  o.id, o.order_number, o.entry_date, o.estimated_finish_date,
+  o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes,
+  o.cancel_request_status, o.cancel_reason, o.cancel_requested_by,
+  o.cancel_requested_by_name, o.cancel_requested_at,
+  o.cancel_reviewed_by_name, o.cancel_review_note, o.cancel_reviewed_at,
+  o.customer_notified, o.customer_notified_at,
+  o.created_at, o.updated_at,
+  o.customer_id as customer_id,
+  COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+  COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+  COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
+  COALESCE(c.address, NULLIF(o.customer_address_snapshot, ''), '-') as customer_address,
+  s.id as service_id, s.name as service_name,
+  s.category as service_category, s.unit_type as service_unit_type,
+  s.estimated_hours,
+  COALESCE(p.payment_method, 'Tunai') as payment_method,
+  COALESCE(p.payment_status, 'Belum Lunas') as payment_status,
+  p.paid_at
+`;
+
+function fetchOrderById(id: number) {
+  return db
+    .prepare(
+      `SELECT ${ORDER_SELECT_COLUMNS}
+       FROM orders o
+       LEFT JOIN customers c ON c.id = o.customer_id
+       JOIN services s ON s.id = o.service_id
+       LEFT JOIN payments p ON p.order_id = o.id
+       WHERE o.id = ?`
+    )
+    .get(id);
+}
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -457,14 +491,57 @@ app.get('/api/notifications', requireAuth, (_req, res) => {
   res.json({ notifications: rows });
 });
 
-// Services list
+// Services list & price management
 app.get('/api/services', requireAuth, (_req, res) => {
   const services = db
     .prepare(
-      `SELECT id, name, price_per_kg, estimated_hours, description FROM services WHERE is_active = 1 ORDER BY id ASC`
+      `SELECT id, name, category, unit_type, price_per_kg, estimated_hours, description
+       FROM services WHERE is_active = 1 ORDER BY id ASC`
     )
     .all();
   res.json({ services });
+});
+
+app.put('/api/services/:id', requireAuth, requireRole('kepala_toko'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID layanan tidak valid.' });
+    return;
+  }
+
+  const { pricePerKg, estimatedHours } = req.body ?? {};
+  const parsedPrice = Number(pricePerKg);
+  if (!Number.isFinite(parsedPrice) || parsedPrice < 500) {
+    res.status(400).json({ error: 'Harga layanan minimal Rp 500.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id, estimated_hours FROM services WHERE id = ?`)
+    .get(id) as { id: number; estimated_hours: number } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Layanan tidak ditemukan.' });
+    return;
+  }
+
+  const parsedHours =
+    estimatedHours !== undefined && Number.isFinite(Number(estimatedHours)) && Number(estimatedHours) >= 1
+      ? Math.round(Number(estimatedHours))
+      : existing.estimated_hours;
+
+  db.prepare(`UPDATE services SET price_per_kg = ?, estimated_hours = ? WHERE id = ?`).run(
+    Math.round(parsedPrice),
+    parsedHours,
+    id
+  );
+
+  const updated = db
+    .prepare(
+      `SELECT id, name, category, unit_type, price_per_kg, estimated_hours, description
+       FROM services WHERE id = ?`
+    )
+    .get(id);
+  res.json({ service: updated, message: 'Tarif layanan berhasil diperbarui.' });
 });
 
 // Dashboard stats
@@ -475,7 +552,10 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
   const todayOrdersCount = Number(
     (
       db
-        .prepare(`SELECT COUNT(*) as count FROM orders WHERE substr(entry_date, 1, 10) = ?`)
+        .prepare(
+          `SELECT COUNT(*) as count FROM orders
+           WHERE substr(entry_date, 1, 10) = ? AND status != 'Dibatalkan'`
+        )
         .get(today) as { count: number }
     ).count
   );
@@ -488,24 +568,40 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     Cuci: 0,
     Gosok: 0,
     Selesai: 0,
+    Dibatalkan: 0,
   };
   for (const row of statusCountsRows) {
     statusCounts[row.status] = Number(row.count);
   }
 
+  const pendingCancelCount = Number(
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) as count FROM orders
+           WHERE cancel_request_status = 'Pending' AND status != 'Dibatalkan'`
+        )
+        .get() as { count: number }
+    ).count
+  );
+
   const totalCustomers = Number(
     (db.prepare(`SELECT COUNT(*) as count FROM customers`).get() as { count: number }).count
   );
 
-  const todayWeightKg = Number(
-    (
-      db
-        .prepare(
-          `SELECT COALESCE(SUM(weight_kg), 0) as total FROM orders WHERE substr(entry_date, 1, 10) = ?`
-        )
-        .get(today) as { total: number }
-    ).total
-  );
+  const todayVol = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN s.unit_type = 'kg' THEN o.weight_kg ELSE 0 END), 0) as kgTotal,
+         COALESCE(SUM(CASE WHEN s.unit_type != 'kg' THEN o.weight_kg ELSE 0 END), 0) as satuanTotal
+       FROM orders o
+       JOIN services s ON s.id = o.service_id
+       WHERE substr(o.entry_date, 1, 10) = ? AND o.status != 'Dibatalkan'`
+    )
+    .get(today) as { kgTotal: number; satuanTotal: number };
+
+  const todayWeightKg = Number(todayVol.kgTotal || 0);
+  const todaySatuanCount = Number(todayVol.satuanTotal || 0);
 
   let todayRevenue: number | null = null;
   if (isKepalaToko) {
@@ -516,7 +612,9 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
             `SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0) as total
              FROM orders o
              LEFT JOIN payments p ON p.order_id = o.id
-             WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND substr(o.entry_date, 1, 10) = ?`
+             WHERE o.status != 'Dibatalkan'
+               AND COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas'
+               AND substr(o.entry_date, 1, 10) = ?`
           )
           .get(today) as { total: number }
       ).total
@@ -540,8 +638,11 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
 
     const dayOrderStats = db
       .prepare(
-        `SELECT COUNT(*) as orders, COALESCE(SUM(weight_kg), 0) as weightKg
-         FROM orders WHERE substr(entry_date, 1, 10) = ?`
+        `SELECT COUNT(*) as orders,
+                COALESCE(SUM(CASE WHEN s.unit_type = 'kg' THEN o.weight_kg ELSE 0 END), 0) as weightKg
+         FROM orders o
+         JOIN services s ON s.id = o.service_id
+         WHERE substr(o.entry_date, 1, 10) = ? AND o.status != 'Dibatalkan'`
       )
       .get(dateStr) as { orders: number; weightKg: number };
 
@@ -551,7 +652,9 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
           `SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0) as revenue
            FROM orders o
            LEFT JOIN payments p ON p.order_id = o.id
-           WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND substr(o.entry_date, 1, 10) = ?`
+           WHERE o.status != 'Dibatalkan'
+             AND COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas'
+             AND substr(o.entry_date, 1, 10) = ?`
         )
         .get(dateStr) as { revenue: number };
 
@@ -574,14 +677,7 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
 
   const recentOrders = db
     .prepare(
-      `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
-              o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes, o.updated_at,
-              o.customer_id as customer_id,
-              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
-              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
-              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-              s.id as service_id, s.name as service_name,
-              p.payment_status, p.payment_method
+      `SELECT ${ORDER_SELECT_COLUMNS}
        FROM orders o
        LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
@@ -597,8 +693,11 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
       washingCount: statusCounts.Cuci,
       ironingCount: statusCounts.Gosok,
       completedCount: statusCounts.Selesai,
+      cancelledCount: statusCounts.Dibatalkan,
+      pendingCancelCount,
       totalCustomers,
       todayWeightKg: Number(todayWeightKg.toFixed(1)),
+      todaySatuanCount: Number(todaySatuanCount.toFixed(0)),
       todayRevenue,
     },
     chartData,
@@ -611,9 +710,9 @@ app.get('/api/customers', requireAuth, (req, res) => {
   const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   let query = `
     SELECT c.id, c.customer_code, c.name, c.phone, c.address, c.created_at, c.updated_at,
-           COUNT(o.id) as order_count,
-           COALESCE(SUM(CASE WHEN o.status != 'Selesai' THEN 1 ELSE 0 END), 0) as active_order_count,
-           COALESCE(SUM(o.total_amount), 0) as total_spent
+           COUNT(CASE WHEN o.status != 'Dibatalkan' THEN o.id END) as order_count,
+           COALESCE(SUM(CASE WHEN o.status IN ('Cuci', 'Gosok') THEN 1 ELSE 0 END), 0) as active_order_count,
+           COALESCE(SUM(CASE WHEN o.status != 'Dibatalkan' THEN o.total_amount ELSE 0 END), 0) as total_spent
     FROM customers c
     LEFT JOIN orders o ON o.customer_id = c.id
   `;
@@ -736,7 +835,9 @@ app.delete('/api/customers/:id', requireAuth, requireRole('kepala_toko'), (req, 
     const activeOrderCount = Number(
       (
         db
-          .prepare(`SELECT COUNT(*) as count FROM orders WHERE customer_id = ? AND status != 'Selesai'`)
+          .prepare(
+            `SELECT COUNT(*) as count FROM orders WHERE customer_id = ? AND status IN ('Cuci', 'Gosok')`
+          )
           .get(id) as { count: number }
       ).count
     );
@@ -787,6 +888,8 @@ app.get('/api/orders/next-number', requireAuth, (req, res) => {
 app.get('/api/orders', requireAuth, (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+  const cancelStatus =
+    typeof req.query.cancelStatus === 'string' ? req.query.cancelStatus.trim() : '';
   const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
   const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
 
@@ -800,9 +903,12 @@ app.get('/api/orders', requireAuth, (req, res) => {
     const like = `%${q}%`;
     params.push(like, like, like);
   }
-  if (status && ['Cuci', 'Gosok', 'Selesai'].includes(status)) {
+  if (status && ['Cuci', 'Gosok', 'Selesai', 'Dibatalkan'].includes(status)) {
     conditions.push(`o.status = ?`);
     params.push(status);
+  }
+  if (cancelStatus === 'Pending') {
+    conditions.push(`o.cancel_request_status = 'Pending' AND o.status != 'Dibatalkan'`);
   }
   if (dateFrom) {
     conditions.push(`substr(o.entry_date, 1, 10) >= ?`);
@@ -816,22 +922,14 @@ app.get('/api/orders', requireAuth, (req, res) => {
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const orders = db
     .prepare(
-      `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
-              o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes,
-              o.created_at, o.updated_at,
-              o.customer_id as customer_id,
-              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
-              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
-              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-              COALESCE(c.address, NULLIF(o.customer_address_snapshot, ''), '-') as customer_address,
-              s.id as service_id, s.name as service_name,
-              p.payment_method, p.payment_status, p.paid_at
+      `SELECT ${ORDER_SELECT_COLUMNS}
        FROM orders o
        LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        ${whereClause}
-       ORDER BY o.entry_date DESC, o.id DESC`
+       ORDER BY CASE WHEN o.cancel_request_status = 'Pending' AND o.status != 'Dibatalkan' THEN 0 ELSE 1 END ASC,
+                o.entry_date DESC, o.id DESC`
     )
     .all(...params);
 
@@ -845,25 +943,7 @@ app.get('/api/orders/:id', requireAuth, (req, res) => {
     return;
   }
 
-  const order = db
-    .prepare(
-      `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
-              o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes,
-              o.created_at, o.updated_at,
-              o.customer_id as customer_id,
-              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
-              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
-              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-              COALESCE(c.address, NULLIF(o.customer_address_snapshot, ''), '-') as customer_address,
-              s.id as service_id, s.name as service_name, s.estimated_hours,
-              p.payment_method, p.payment_status, p.paid_at
-       FROM orders o
-       LEFT JOIN customers c ON c.id = o.customer_id
-       JOIN services s ON s.id = o.service_id
-       LEFT JOIN payments p ON p.order_id = o.id
-       WHERE o.id = ?`
-    )
-    .get(id);
+  const order = fetchOrderById(id);
 
   if (!order) {
     res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
@@ -904,12 +984,26 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
     res.status(400).json({ error: 'Jenis layanan laundry wajib dipilih.' });
     return;
   }
+  const service = db
+    .prepare(`SELECT id, name, unit_type FROM services WHERE id = ?`)
+    .get(parsedServiceId) as { id: number; name: string; unit_type: string } | undefined;
+  if (!service) {
+    res.status(404).json({ error: 'Jenis layanan tidak ditemukan.' });
+    return;
+  }
+
+  const unitLabel = service.unit_type || 'kg';
   if (!Number.isFinite(parsedWeight) || parsedWeight <= 0 || parsedWeight > 500) {
-    res.status(400).json({ error: 'Berat cucian harus berupa angka lebih dari 0 kg.' });
+    res.status(400).json({
+      error:
+        unitLabel === 'kg'
+          ? 'Berat cucian harus berupa angka lebih dari 0 kg.'
+          : `Jumlah item harus lebih dari 0 ${unitLabel}.`,
+    });
     return;
   }
   if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
-    res.status(400).json({ error: 'Harga per kilogram harus lebih dari Rp 0.' });
+    res.status(400).json({ error: `Harga per ${unitLabel} harus lebih dari Rp 0.` });
     return;
   }
   if (
@@ -919,14 +1013,6 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
     !estimatedFinishDate.trim()
   ) {
     res.status(400).json({ error: 'Tanggal masuk dan tanggal estimasi selesai wajib diisi.' });
-    return;
-  }
-
-  const service = db.prepare(`SELECT id, name FROM services WHERE id = ?`).get(parsedServiceId) as
-    | { id: number; name: string }
-    | undefined;
-  if (!service) {
-    res.status(404).json({ error: 'Jenis layanan tidak ditemukan.' });
     return;
   }
 
@@ -1077,20 +1163,7 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
 
   try {
     const newOrderId = createTx();
-    const createdOrder = db
-      .prepare(
-        `SELECT o.*,
-                COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
-                COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
-                COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-                s.name as service_name, p.payment_method, p.payment_status
-         FROM orders o
-         LEFT JOIN customers c ON c.id = o.customer_id
-         JOIN services s ON s.id = o.service_id
-         LEFT JOIN payments p ON p.order_id = o.id
-         WHERE o.id = ?`
-      )
-      .get(newOrderId);
+    const createdOrder = fetchOrderById(newOrderId);
 
     res.status(201).json({
       order: createdOrder,
@@ -1113,11 +1186,15 @@ app.put('/api/orders/:id', requireAuth, requireRole('kepala_toko'), (req, res) =
     return;
   }
 
-  const existing = db.prepare(`SELECT id, entry_date FROM orders WHERE id = ?`).get(id) as
-    | { id: number; entry_date: string }
+  const existing = db.prepare(`SELECT id, entry_date, status FROM orders WHERE id = ?`).get(id) as
+    | { id: number; entry_date: string; status: OrderStatus }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return;
+  }
+  if (existing.status === 'Dibatalkan') {
+    res.status(409).json({ error: 'Pesanan yang sudah dibatalkan tidak dapat diubah.' });
     return;
   }
 
@@ -1190,20 +1267,7 @@ app.put('/api/orders/:id', requireAuth, requireRole('kepala_toko'), (req, res) =
 
   updateTx();
 
-  const updated = db
-    .prepare(
-      `SELECT o.*,
-              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
-              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
-              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-              s.name as service_name, p.payment_method, p.payment_status
-       FROM orders o
-       LEFT JOIN customers c ON c.id = o.customer_id
-       JOIN services s ON s.id = o.service_id
-       LEFT JOIN payments p ON p.order_id = o.id
-       WHERE o.id = ?`
-    )
-    .get(id);
+  const updated = fetchOrderById(id);
 
   res.json({ order: updated, message: 'Informasi pesanan berhasil diperbarui.' });
 });
@@ -1262,15 +1326,23 @@ app.patch('/api/orders/:id/status', requireAuth, (req: AuthenticatedRequest, res
     res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
     return;
   }
+  if (existing.status === 'Dibatalkan') {
+    res.status(409).json({
+      error: 'Pesanan yang sudah dibatalkan tidak dapat diubah status pengerjaannya.',
+    });
+    return;
+  }
 
-  const defaultNoteMap: Record<OrderStatus, string> = {
+  const defaultNoteMap: Record<'Cuci' | 'Gosok' | 'Selesai', string> = {
     Cuci: 'Pesanan masuk proses pencucian',
     Gosok: 'Cucian sedang dalam tahap setrika uap',
     Selesai: 'Pakaian selesai dirapikan dan siap diambil',
   };
 
   const statusNote =
-    typeof notes === 'string' && notes.trim() ? notes.trim() : defaultNoteMap[status as OrderStatus];
+    typeof notes === 'string' && notes.trim()
+      ? notes.trim()
+      : defaultNoteMap[status as 'Cuci' | 'Gosok' | 'Selesai'];
 
   const tx = db.transaction(() => {
     db.prepare(
@@ -1292,24 +1364,305 @@ app.patch('/api/orders/:id/status', requireAuth, (req: AuthenticatedRequest, res
 
   tx();
 
-  const updated = db
-    .prepare(
-      `SELECT o.*,
-              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
-              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
-              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-              s.name as service_name, p.payment_method, p.payment_status
-       FROM orders o
-       LEFT JOIN customers c ON c.id = o.customer_id
-       JOIN services s ON s.id = o.service_id
-       LEFT JOIN payments p ON p.order_id = o.id
-       WHERE o.id = ?`
-    )
-    .get(id);
+  const updated = fetchOrderById(id);
 
   res.json({
     order: updated,
     message: `Status pesanan ${existing.order_number} diperbarui menjadi ${status}.`,
+  });
+});
+
+// Pengajuan pembatalan pesanan (Pegawai mengajukan dengan alasan -> tunggu persetujuan Kepala Toko; Kepala Toko dapat langsung membatalkan)
+app.post('/api/orders/:id/cancel-request', requireAuth, (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID pesanan tidak valid.' });
+    return;
+  }
+
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  if (reason.length < 3) {
+    res.status(400).json({ error: 'Alasan pembatalan wajib diisi minimal 3 karakter.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id, order_number, status, cancel_request_status FROM orders WHERE id = ?`)
+    .get(id) as
+    | { id: number; order_number: string; status: OrderStatus; cancel_request_status: string }
+    | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return;
+  }
+  if (existing.status === 'Dibatalkan') {
+    res.status(409).json({ error: 'Pesanan ini sudah berstatus Dibatalkan.' });
+    return;
+  }
+
+  const isKepalaToko = req.user?.role === 'kepala_toko';
+  const requesterName = req.user?.name || 'Petugas Laundry';
+
+  if (isKepalaToko) {
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE orders
+         SET status = 'Dibatalkan',
+             cancel_request_status = 'Approved',
+             cancel_reason = ?,
+             cancel_requested_by = ?,
+             cancel_requested_by_name = ?,
+             cancel_requested_at = COALESCE(cancel_requested_at, datetime('now', 'localtime')),
+             cancel_reviewed_by_name = ?,
+             cancel_review_note = 'Dibatalkan langsung oleh Kepala Toko',
+             cancel_reviewed_at = datetime('now', 'localtime'),
+             updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(reason, req.user?.id ?? null, requesterName, requesterName, id);
+
+      db.prepare(
+        `INSERT INTO status_history (order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+         VALUES (?, ?, 'Dibatalkan', ?, ?, ?, datetime('now', 'localtime'))`
+      ).run(
+        id,
+        existing.status,
+        req.user?.id ?? null,
+        requesterName,
+        `Pesanan dibatalkan Kepala Toko: ${reason}`
+      );
+    });
+    tx();
+
+    const updated = fetchOrderById(id);
+    res.json({
+      order: updated,
+      message: `Pesanan ${existing.order_number} berhasil dibatalkan.`,
+    });
+    return;
+  }
+
+  if (existing.cancel_request_status === 'Pending') {
+    res.status(409).json({
+      error: 'Pengajuan pembatalan untuk pesanan ini sedang menunggu persetujuan Kepala Toko.',
+    });
+    return;
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE orders
+       SET cancel_request_status = 'Pending',
+           cancel_reason = ?,
+           cancel_requested_by = ?,
+           cancel_requested_by_name = ?,
+           cancel_requested_at = datetime('now', 'localtime'),
+           cancel_reviewed_by_name = '',
+           cancel_review_note = '',
+           cancel_reviewed_at = NULL,
+           updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(reason, req.user?.id ?? null, requesterName, id);
+
+    db.prepare(
+      `INSERT INTO status_history (order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))`
+    ).run(
+      id,
+      existing.status,
+      existing.status,
+      req.user?.id ?? null,
+      requesterName,
+      `Mengajukan pembatalan (menunggu persetujuan Owner): ${reason}`
+    );
+  });
+  tx();
+
+  const updated = fetchOrderById(id);
+  res.json({
+    order: updated,
+    message: `Pengajuan pembatalan ${existing.order_number} dikirim dan menunggu persetujuan Kepala Toko.`,
+  });
+});
+
+// Persetujuan / penolakan pengajuan batal (Khusus Kepala Toko / Owner)
+app.post(
+  '/api/orders/:id/cancel-review',
+  requireAuth,
+  requireRole('kepala_toko'),
+  (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID pesanan tidak valid.' });
+      return;
+    }
+
+    const decision = req.body?.decision;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+    if (decision !== 'approve' && decision !== 'reject') {
+      res.status(400).json({ error: 'Keputusan harus berupa setujui (approve) atau tolak (reject).' });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT id, order_number, status, cancel_request_status, cancel_reason
+         FROM orders WHERE id = ?`
+      )
+      .get(id) as
+      | {
+          id: number;
+          order_number: string;
+          status: OrderStatus;
+          cancel_request_status: string;
+          cancel_reason: string;
+        }
+      | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+      return;
+    }
+    if (existing.cancel_request_status !== 'Pending') {
+      res.status(409).json({
+        error: 'Pesanan ini tidak memiliki pengajuan pembatalan yang menunggu persetujuan.',
+      });
+      return;
+    }
+
+    const reviewerName = req.user?.name || 'Kepala Toko';
+    if (decision === 'approve') {
+      const reviewNote = note || 'Disetujui Kepala Toko';
+      const tx = db.transaction(() => {
+        db.prepare(
+          `UPDATE orders
+           SET status = 'Dibatalkan',
+               cancel_request_status = 'Approved',
+               cancel_reviewed_by_name = ?,
+               cancel_review_note = ?,
+               cancel_reviewed_at = datetime('now', 'localtime'),
+               updated_at = datetime('now', 'localtime')
+           WHERE id = ?`
+        ).run(reviewerName, reviewNote, id);
+
+        db.prepare(
+          `INSERT INTO status_history (order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+           VALUES (?, ?, 'Dibatalkan', ?, ?, ?, datetime('now', 'localtime'))`
+        ).run(
+          id,
+          existing.status,
+          req.user?.id ?? null,
+          reviewerName,
+          `Pembatalan disetujui Owner (${reviewNote}). Alasan: ${existing.cancel_reason}`
+        );
+      });
+      tx();
+
+      const updated = fetchOrderById(id);
+      res.json({
+        order: updated,
+        message: `Pembatalan pesanan ${existing.order_number} telah disetujui.`,
+      });
+      return;
+    }
+
+    const reviewNote = note || 'Ditolak Kepala Toko, pesanan tetap diproses';
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE orders
+         SET cancel_request_status = 'Rejected',
+             cancel_reviewed_by_name = ?,
+             cancel_review_note = ?,
+             cancel_reviewed_at = datetime('now', 'localtime'),
+             updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(reviewerName, reviewNote, id);
+
+      db.prepare(
+        `INSERT INTO status_history (order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))`
+      ).run(
+        id,
+        existing.status,
+        existing.status,
+        req.user?.id ?? null,
+        reviewerName,
+        `Pengajuan pembatalan ditolak Owner: ${reviewNote}`
+      );
+    });
+    tx();
+
+    const updated = fetchOrderById(id);
+    res.json({
+      order: updated,
+      message: `Pengajuan pembatalan ${existing.order_number} ditolak. Pesanan tetap dilanjutkan.`,
+    });
+  }
+);
+
+// Pencatatan status pemberitahuan ke kontak pelanggan saat laundry Selesai (1 = Sudah Diberitahu, 2 = Tidak Perlu/Lewati, 0 = Belum)
+app.patch('/api/orders/:id/notify', requireAuth, (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID pesanan tidak valid.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id, order_number, status FROM orders WHERE id = ?`)
+    .get(id) as { id: number; order_number: string; status: OrderStatus } | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    return;
+  }
+  if (existing.status !== 'Selesai') {
+    res.status(409).json({
+      error: 'Pemberitahuan kontak pelanggan hanya berlaku untuk pesanan yang sudah Selesai.',
+    });
+    return;
+  }
+
+  const rawState = req.body?.notified;
+  const nextState =
+    rawState === true || rawState === 1 ? 1 : rawState === 2 || rawState === 'skipped' ? 2 : 0;
+  const customNote = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE orders
+       SET customer_notified = ?,
+           customer_notified_at = CASE WHEN ? = 1 THEN datetime('now', 'localtime') ELSE NULL END,
+           updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(nextState, nextState, id);
+
+    if (nextState === 1 || nextState === 2) {
+      db.prepare(
+        `INSERT INTO status_history (order_id, previous_status, new_status, changed_by, changed_by_name, notes, changed_at)
+         VALUES (?, 'Selesai', 'Selesai', ?, ?, ?, datetime('now', 'localtime'))`
+      ).run(
+        id,
+        req.user?.id ?? null,
+        req.user?.name || 'Petugas Laundry',
+        customNote ||
+          (nextState === 1
+            ? 'Pelanggan telah diberitahu bahwa cucian sudah selesai'
+            : 'Pemberitahuan ke pelanggan dilewati (customer datang/tanpa notif)')
+      );
+    }
+  });
+  tx();
+
+  const updated = fetchOrderById(id);
+  res.json({
+    order: updated,
+    message:
+      nextState === 1
+        ? `Status pemberitahuan pelanggan untuk ${existing.order_number} dicatat sudah dikirim.`
+        : nextState === 2
+          ? `Pemberitahuan pelanggan untuk ${existing.order_number} ditandai tidak perlu/dilewati.`
+          : `Status pemberitahuan pelanggan untuk ${existing.order_number} direset.`,
   });
 });
 
@@ -1325,9 +1678,10 @@ app.get('/api/reports/operational', requireAuth, requireRole('kepala_toko'), (re
     .prepare(
       `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
               o.weight_kg, o.price_per_kg, o.total_amount, o.status,
+              o.cancel_request_status, o.cancel_reason, o.customer_notified,
               COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
               COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
-              s.name as service_name,
+              s.name as service_name, s.category as service_category, s.unit_type as service_unit_type,
               p.payment_status, p.payment_method
        FROM orders o
        LEFT JOIN customers c ON c.id = o.customer_id
@@ -1348,21 +1702,34 @@ app.get('/api/reports/operational', requireAuth, requireRole('kepala_toko'), (re
     customer_name: string;
     customer_phone: string;
     service_name: string;
+    service_category: string;
+    service_unit_type: string;
     payment_status: PaymentStatus;
     payment_method: string;
   }>;
 
-  const totalOrders = orders.length;
-  const completedOrders = orders.filter((o) => o.status === 'Selesai').length;
-  const inProgressOrders = orders.filter((o) => o.status !== 'Selesai').length;
-  const washingOrders = orders.filter((o) => o.status === 'Cuci').length;
-  const ironingOrders = orders.filter((o) => o.status === 'Gosok').length;
+  const nonCancelled = orders.filter((o) => o.status !== 'Dibatalkan');
+  const totalOrders = nonCancelled.length;
+  const completedOrders = nonCancelled.filter((o) => o.status === 'Selesai').length;
+  const inProgressOrders = nonCancelled.filter((o) => o.status === 'Cuci' || o.status === 'Gosok').length;
+  const cancelledOrders = orders.filter((o) => o.status === 'Dibatalkan').length;
+  const washingOrders = nonCancelled.filter((o) => o.status === 'Cuci').length;
+  const ironingOrders = nonCancelled.filter((o) => o.status === 'Gosok').length;
   const totalWeightKg = Number(
-    orders.reduce((sum, o) => sum + Number(o.weight_kg), 0).toFixed(1)
+    nonCancelled
+      .filter((o) => o.service_unit_type === 'kg')
+      .reduce((sum, o) => sum + Number(o.weight_kg), 0)
+      .toFixed(1)
+  );
+  const totalSatuanCount = Number(
+    nonCancelled
+      .filter((o) => o.service_unit_type !== 'kg')
+      .reduce((sum, o) => sum + Number(o.weight_kg), 0)
+      .toFixed(0)
   );
 
   const dailyMap = new Map<string, { date: string; total: number; selesai: number; proses: number }>();
-  for (const o of [...orders].reverse()) {
+  for (const o of [...nonCancelled].reverse()) {
     const d = o.entry_date.slice(0, 10);
     const curr = dailyMap.get(d) || { date: d, total: 0, selesai: 0, proses: 0 };
     curr.total += 1;
@@ -1377,9 +1744,11 @@ app.get('/api/reports/operational', requireAuth, requireRole('kepala_toko'), (re
       totalOrders,
       completedOrders,
       inProgressOrders,
+      cancelledOrders,
       washingOrders,
       ironingOrders,
       totalWeightKg,
+      totalSatuanCount,
     },
     chartData: Array.from(dailyMap.values()),
     orders,
@@ -1406,7 +1775,8 @@ app.get('/api/reports/financial', requireAuth, requireRole('kepala_toko'), (req,
        LEFT JOIN payments p ON p.order_id = o.id
        LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
-       WHERE substr(o.entry_date, 1, 10) BETWEEN ? AND ?
+       WHERE o.status != 'Dibatalkan'
+         AND substr(o.entry_date, 1, 10) BETWEEN ? AND ?
        ORDER BY o.entry_date DESC, o.id DESC`
     )
     .all(start, end) as Array<{

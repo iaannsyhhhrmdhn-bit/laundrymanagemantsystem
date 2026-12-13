@@ -55,6 +55,8 @@ CREATE TABLE `customers` (
 CREATE TABLE `services` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `name` VARCHAR(120) NOT NULL,
+  `category` VARCHAR(60) NOT NULL DEFAULT 'Kiloan',
+  `unit_type` ENUM('kg', 'pcs', 'pasang') NOT NULL DEFAULT 'kg',
   `price_per_kg` INT UNSIGNED NOT NULL,
   `estimated_hours` INT UNSIGNED NOT NULL DEFAULT 48,
   `description` VARCHAR(255) NOT NULL DEFAULT '',
@@ -79,8 +81,18 @@ CREATE TABLE `orders` (
   `weight_kg` DECIMAL(6,2) NOT NULL,
   `price_per_kg` INT UNSIGNED NOT NULL,
   `total_amount` INT UNSIGNED NOT NULL,
-  `status` ENUM('Cuci', 'Gosok', 'Selesai') NOT NULL DEFAULT 'Cuci',
+  `status` ENUM('Cuci', 'Gosok', 'Selesai', 'Dibatalkan') NOT NULL DEFAULT 'Cuci',
   `notes` TEXT NOT NULL,
+  `cancel_request_status` ENUM('None', 'Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'None',
+  `cancel_reason` TEXT NULL,
+  `cancel_requested_by` INT UNSIGNED NULL,
+  `cancel_requested_by_name` VARCHAR(120) NOT NULL DEFAULT '',
+  `cancel_requested_at` DATETIME NULL,
+  `cancel_reviewed_by_name` VARCHAR(120) NOT NULL DEFAULT '',
+  `cancel_review_note` VARCHAR(255) NOT NULL DEFAULT '',
+  `cancel_reviewed_at` DATETIME NULL,
+  `customer_notified` TINYINT(1) NOT NULL DEFAULT 0,
+  `customer_notified_at` DATETIME NULL,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -127,8 +139,8 @@ CREATE TABLE `expenses` (
 CREATE TABLE `status_history` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `order_id` INT UNSIGNED NOT NULL,
-  `previous_status` ENUM('Cuci', 'Gosok', 'Selesai') NULL,
-  `new_status` ENUM('Cuci', 'Gosok', 'Selesai') NOT NULL,
+  `previous_status` ENUM('Cuci', 'Gosok', 'Selesai', 'Dibatalkan') NULL,
+  `new_status` ENUM('Cuci', 'Gosok', 'Selesai', 'Dibatalkan') NOT NULL,
   `changed_by` INT UNSIGNED NULL,
   `changed_by_name` VARCHAR(120) NOT NULL,
   `notes` VARCHAR(255) NOT NULL DEFAULT '',
@@ -144,12 +156,27 @@ CREATE TABLE `status_history` (
 -- DATA CONTOH REALISTIS (Tanggal relatif terhadap tanggal import)
 -- =====================================================================
 
-INSERT INTO `services` (`id`, `name`, `price_per_kg`, `estimated_hours`, `description`, `is_active`) VALUES
-(1, 'Cuci Komplit Reguler', 25000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum', 1),
-(2, 'Cuci Komplit Ekspres', 38000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap', 1),
-(3, 'Cuci Kering Lipat', 18000, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi', 1),
-(4, 'Setrika Saja', 16000, 24, 'Setrika uap halus dengan pelicin pakaian', 1),
-(5, 'Bedcover & Selimut', 50000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau', 1);
+INSERT INTO `services` (`id`, `name`, `category`, `unit_type`, `price_per_kg`, `estimated_hours`, `description`, `is_active`) VALUES
+(1,  'Cuci Komplit Reguler',            'Kiloan',       'kg',     25000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum', 1),
+(2,  'Cuci Komplit Ekspres',            'Kiloan',       'kg',     38000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap', 1),
+(3,  'Cuci Kering Lipat',               'Kiloan',       'kg',     18000, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi', 1),
+(4,  'Setrika Saja',                    'Kiloan',       'kg',     16000, 24, 'Setrika uap halus dengan pelicin pakaian', 1),
+(5,  'Bedcover & Selimut',              'Kiloan',       'kg',     50000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau', 1),
+(6,  'Karpet Kecil / Sajadah',          'Karpet',       'pcs',    35000, 72, 'Cuci bersih satuan karpet kecil, keset tebal, atau sajadah', 1),
+(7,  'Karpet Standar (Ruang Tamu)',     'Karpet',       'pcs',    65000, 72, 'Cuci & vakum karpet ruang tamu ukuran standar', 1),
+(8,  'Karpet Besar / Tebal',            'Karpet',       'pcs',    95000, 72, 'Cuci mendalam karpet bulu tebal atau ukuran jumbo anti-jamur', 1),
+(9,  'Cuci Tas Harian / Ransel',        'Tas & Sepatu', 'pcs',    35000, 48, 'Cuci satuan tas ransel, tas sekolah, atau selempang', 1),
+(10, 'Cuci Tas Besar / Koper Kain',     'Tas & Sepatu', 'pcs',    60000, 72, 'Cuci & perawatan tas gunung, travel bag, atau koper kain', 1),
+(11, 'Cuci Sepatu Reguler / Sneakers',  'Tas & Sepatu', 'pasang', 35000, 48, 'Pembersihan menyeluruh sepatu kanvas, sneakers, dan olahraga', 1),
+(12, 'Cuci Sepatu Deep Clean / Boots',  'Tas & Sepatu', 'pasang', 55000, 72, 'Perawatan detail sepatu kulit, suede, atau boots beserta deodorizer', 1),
+(13, 'Gorden Kecil',                    'Gorden',       'pcs',    25000, 48, 'Cuci & setrika uap gorden jendela kecil / vitrase ringan', 1),
+(14, 'Gorden Pendek',                   'Gorden',       'pcs',    30000, 48, 'Cuci & setrika uap gorden ukuran pendek', 1),
+(15, 'Gorden Panjang',                  'Gorden',       'pcs',    45000, 48, 'Cuci & setrika uap gorden panjang sebatas lantai', 1),
+(16, 'Gorden Besar',                    'Gorden',       'pcs',    55000, 72, 'Cuci gorden kain tebal / blackout ukuran lebar & besar', 1),
+(17, 'Boneka Kecil',                    'Boneka',       'pcs',    15000, 48, 'Cuci higienis boneka ukuran kecil (< 30 cm) + pengeringan lembut', 1),
+(18, 'Boneka Pendek',                   'Boneka',       'pcs',    25000, 48, 'Cuci higienis boneka ukuran sedang / pendek (30-50 cm)', 1),
+(19, 'Boneka Panjang',                  'Boneka',       'pcs',    35000, 48, 'Cuci higienis boneka panjang / guling karakter (> 50 cm)', 1),
+(20, 'Boneka Besar',                    'Boneka',       'pcs',    45000, 72, 'Cuci boneka ukuran jumbo (> 75 cm) dengan anti-tungau', 1);
 
 INSERT INTO `customers` (`id`, `customer_code`, `name`, `phone`, `address`, `created_at`) VALUES
 (1, 'PLG-001', 'Siti Aminah', '0812-3456-7890', 'Jl. Merdeka No. 14, Menteng', DATE_SUB(NOW(), INTERVAL 25 DAY)),

@@ -36,7 +36,7 @@ if ($type === 'operational') {
     fputcsv($out, []);
     fputcsv($out, [
         'Nomor Pesanan', 'Nama Pelanggan', 'Telepon', 'Tanggal Masuk',
-        'Estimasi Selesai', 'Layanan', 'Berat (kg)', 'Harga/kg (Rp)',
+        'Estimasi Selesai', 'Layanan', 'Jumlah', 'Satuan', 'Tarif Satuan (Rp)',
         'Total (Rp)', 'Status Pembayaran', 'Status Pengerjaan',
     ]);
 
@@ -45,8 +45,9 @@ if ($type === 'operational') {
                 COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
                 COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS phone,
                 o.entry_date,
-                o.estimated_finish_date, s.name AS service_name, o.weight_kg,
-                o.price_per_kg, o.total_amount,
+                o.estimated_finish_date, s.name AS service_name,
+                COALESCE(s.unit_type, 'kg') AS service_unit_type,
+                o.weight_kg, o.price_per_kg, o.total_amount,
                 COALESCE(p.payment_status, 'Belum Lunas') AS payment_status, o.status
          FROM orders o
          LEFT JOIN customers c ON c.id = o.customer_id
@@ -66,6 +67,7 @@ if ($type === 'operational') {
             csv_safe_cell($row['estimated_finish_date']),
             csv_safe_cell($row['service_name']),
             $row['weight_kg'],
+            csv_safe_cell(format_unit_label((string) ($row['service_unit_type'] ?? 'kg'))),
             $row['price_per_kg'],
             $row['total_amount'],
             csv_safe_cell($row['payment_status']),
@@ -84,7 +86,7 @@ if ($type === 'operational') {
          LEFT JOIN payments p ON p.order_id = o.id
          LEFT JOIN customers c ON c.id = o.customer_id
          JOIN services s ON s.id = o.service_id
-         WHERE DATE(o.entry_date) BETWEEN ? AND ?
+         WHERE DATE(o.entry_date) BETWEEN ? AND ? AND o.status != 'Dibatalkan'
          ORDER BY o.entry_date DESC, o.id DESC"
     );
     $incStmt->execute([$range['start'], $range['end']]);

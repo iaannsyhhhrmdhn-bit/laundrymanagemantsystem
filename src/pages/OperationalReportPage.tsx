@@ -25,6 +25,7 @@ import { exportOperationalExcel, exportOperationalPdf } from '../utils/exportRep
 import {
   formatDateOnly,
   formatDateTime,
+  formatQuantity,
   formatRupiah,
   formatWeight,
   getTodayInputDate,
@@ -204,7 +205,11 @@ export function OperationalReportPage({
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-2">
             {loading || !report ? '-' : report.summary.totalOrders}
           </p>
-          <p className="text-xs text-slate-500 mt-0.5">Pesanan tercatat pada periode</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {report && (report.summary.cancelledOrders ?? 0) > 0
+              ? `${report.summary.cancelledOrders} pesanan dibatalkan (tidak dihitung)`
+              : 'Pesanan aktif & selesai'}
+          </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -235,13 +240,17 @@ export function OperationalReportPage({
 
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-600">Total Berat Cucian</span>
+            <span className="text-xs font-medium text-slate-600">Total Volume Cucian</span>
             <Scale className="w-4 h-4 text-blue-600" />
           </div>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-2">
             {loading || !report ? '-' : formatWeight(report.summary.totalWeightKg)}
           </p>
-          <p className="text-xs text-slate-500 mt-0.5">Akumulasi kilogram cucian</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {report && (report.summary.totalSatuanCount ?? 0) > 0
+              ? `+ ${report.summary.totalSatuanCount} item satuan (pcs/pasang)`
+              : 'Akumulasi kilogram cucian'}
+          </p>
         </div>
       </div>
 
@@ -290,7 +299,7 @@ export function OperationalReportPage({
                 <th className="py-3 px-4">Pelanggan</th>
                 <th className="py-3 px-4">Tanggal Masuk</th>
                 <th className="py-3 px-4">Layanan</th>
-                <th className="py-3 px-4 text-right">Berat</th>
+                <th className="py-3 px-4 text-right">Berat / Satuan</th>
                 <th className="py-3 px-4 text-right">Total</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Aksi</th>
@@ -323,7 +332,7 @@ export function OperationalReportPage({
                     </td>
                     <td className="py-3 px-4 text-slate-700">{o.service_name}</td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums">
-                      {formatWeight(o.weight_kg)}
+                      {formatQuantity(o.weight_kg, o.service_unit_type)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums font-medium">
                       {formatRupiah(o.total_amount)}

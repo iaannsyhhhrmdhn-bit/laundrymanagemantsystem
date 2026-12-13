@@ -2,7 +2,14 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import type { FinancialReportResponse, OperationalReportResponse } from '../types/laundry';
-import { formatDateOnly, formatDateTime, formatRupiah, formatWeight } from './format';
+import {
+  formatDateOnly,
+  formatDateTime,
+  formatQuantity,
+  formatRupiah,
+  formatUnitLabel,
+  formatWeight,
+} from './format';
 
 export function exportOperationalPdf(report: OperationalReportResponse, periodLabel: string): void {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -19,20 +26,20 @@ export function exportOperationalPdf(report: OperationalReportResponse, periodLa
     23
   );
   doc.text(
-    `Total Pesanan: ${report.summary.totalOrders}  |  Selesai: ${report.summary.completedOrders}  |  Dalam Proses: ${report.summary.inProgressOrders}  |  Total Berat: ${formatWeight(report.summary.totalWeightKg)}`,
+    `Total Pesanan: ${report.summary.totalOrders}  |  Selesai: ${report.summary.completedOrders}  |  Dalam Proses: ${report.summary.inProgressOrders}  |  Berat: ${formatWeight(report.summary.totalWeightKg)}  |  Satuan: ${report.summary.totalSatuanCount ?? 0} item`,
     14,
     29
   );
 
   autoTable(doc, {
     startY: 35,
-    head: [['No. Pesanan', 'Pelanggan', 'Tanggal Masuk', 'Layanan', 'Berat', 'Total', 'Pembayaran', 'Status']],
+    head: [['No. Pesanan', 'Pelanggan', 'Tanggal Masuk', 'Layanan', 'Berat / Satuan', 'Total', 'Pembayaran', 'Status']],
     body: report.orders.map((o) => [
       o.order_number,
       o.customer_name,
       formatDateTime(o.entry_date),
       o.service_name,
-      formatWeight(o.weight_kg),
+      formatQuantity(o.weight_kg, o.service_unit_type),
       formatRupiah(o.total_amount),
       o.payment_status,
       o.status,
@@ -53,6 +60,7 @@ export function exportOperationalExcel(report: OperationalReportResponse): void 
     { Keterangan: 'Pesanan Selesai', Nilai: report.summary.completedOrders },
     { Keterangan: 'Pesanan Dalam Proses', Nilai: report.summary.inProgressOrders },
     { Keterangan: 'Total Berat Cucian (kg)', Nilai: report.summary.totalWeightKg },
+    { Keterangan: 'Total Item Satuan (pcs/pasang)', Nilai: report.summary.totalSatuanCount ?? 0 },
   ]);
 
   const rowsSheet = XLSX.utils.json_to_sheet(
@@ -63,8 +71,9 @@ export function exportOperationalExcel(report: OperationalReportResponse): void 
       'Tanggal Masuk': o.entry_date,
       'Estimasi Selesai': o.estimated_finish_date,
       'Layanan': o.service_name,
-      'Berat (kg)': o.weight_kg,
-      'Harga/kg (Rp)': o.price_per_kg,
+      'Jumlah': o.weight_kg,
+      'Satuan': formatUnitLabel(o.service_unit_type),
+      'Tarif Satuan (Rp)': o.price_per_kg,
       'Total Pembayaran (Rp)': o.total_amount,
       'Status Pembayaran': o.payment_status,
       'Status Pengerjaan': o.status,

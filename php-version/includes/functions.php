@@ -193,6 +193,61 @@ function format_weight(int|float|string $kg): string
     return $formatted . ' kg';
 }
 
+function format_unit_label(?string $unitType): string
+{
+    if ($unitType === 'pcs') {
+        return 'pcs';
+    }
+    if ($unitType === 'pasang') {
+        return 'pasang';
+    }
+    return 'kg';
+}
+
+function format_quantity(int|float|string $qty, ?string $unitType = 'kg'): string
+{
+    $unit = format_unit_label($unitType);
+    if ($unit === 'kg') {
+        return format_weight($qty);
+    }
+    $num = (float) $qty;
+    $formatted = rtrim(rtrim(number_format($num, 1, ',', '.'), '0'), ',');
+    return ($formatted !== '' ? $formatted : '0') . ' ' . $unit;
+}
+
+function format_whatsapp_phone(?string $phone): ?string
+{
+    if ($phone === null) {
+        return null;
+    }
+    $digits = preg_replace('/\D+/', '', $phone) ?? '';
+    if (strlen($digits) < 8) {
+        return null;
+    }
+    if (str_starts_with($digits, '0')) {
+        return '62' . substr($digits, 1);
+    }
+    if (str_starts_with($digits, '8')) {
+        return '62' . $digits;
+    }
+    return $digits;
+}
+
+function build_finish_wa_url(array $order): ?string
+{
+    $waPhone = format_whatsapp_phone((string) ($order['customer_phone'] ?? ''));
+    if ($waPhone === null) {
+        return null;
+    }
+    $unitType = (string) ($order['service_unit_type'] ?? 'kg');
+    $qtyLabel = format_quantity($order['weight_kg'] ?? 0, $unitType);
+    $payText = ($order['payment_status'] ?? '') === 'Lunas'
+        ? 'Status pembayaran: Lunas.'
+        : 'Total tagihan: ' . format_rupiah((int) ($order['total_amount'] ?? 0)) . ' (Belum Lunas).';
+    $msg = "Halo Kak {$order['customer_name']}, laundry Anda dengan nomor pesanan {$order['order_number']} ({$order['service_name']} - {$qtyLabel}) sudah SELESAI dan siap diambil. {$payText} Terima kasih!";
+    return 'https://wa.me/' . $waPhone . '?text=' . rawurlencode($msg);
+}
+
 function format_date_id(?string $dateStr, bool $withTime = false): string
 {
     if ($dateStr === null || trim($dateStr) === '') {
@@ -322,9 +377,36 @@ function render_order_status_badge(string $status): string
             . '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>'
             . '<span>Gosok</span></span>';
     }
+    if ($status === 'Dibatalkan') {
+        return '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">'
+            . '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>'
+            . '<span>Dibatalkan</span></span>';
+    }
     return '<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">'
         . '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>'
         . '<span>Selesai</span></span>';
+}
+
+function render_cancel_request_badge(?string $cancelStatus): string
+{
+    if ($cancelStatus === 'Pending') {
+        return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-300 whitespace-nowrap">Menunggu Persetujuan Batal</span>';
+    }
+    if ($cancelStatus === 'Rejected') {
+        return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">Batal Ditolak</span>';
+    }
+    return '';
+}
+
+function render_customer_notified_badge(int $notified): string
+{
+    if ($notified === 1) {
+        return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">Cust Diberitahu</span>';
+    }
+    if ($notified === 2) {
+        return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">Notif Dilewati</span>';
+    }
+    return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">Belum Diberitahu</span>';
 }
 
 function render_payment_status_badge(string $status): string

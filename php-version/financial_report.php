@@ -104,7 +104,7 @@ $incStmt = $pdo->prepare(
      LEFT JOIN payments p ON p.order_id = o.id
      LEFT JOIN customers c ON c.id = o.customer_id
      JOIN services s ON s.id = o.service_id
-     WHERE DATE(o.entry_date) BETWEEN ? AND ?
+     WHERE DATE(o.entry_date) BETWEEN ? AND ? AND o.status != 'Dibatalkan'
      ORDER BY o.entry_date DESC, o.id DESC"
 );
 $incStmt->execute([$range['start'], $range['end']]);

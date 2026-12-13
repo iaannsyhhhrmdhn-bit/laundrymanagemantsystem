@@ -9,20 +9,29 @@ $isKepala = $user['role'] === 'kepala_toko';
 $today = date('Y-m-d');
 
 // Statistik ringkas
-$stmtToday = $pdo->prepare('SELECT COUNT(*) FROM orders WHERE DATE(entry_date) = ?');
+$stmtToday = $pdo->prepare("SELECT COUNT(*) FROM orders WHERE DATE(entry_date) = ? AND status != 'Dibatalkan'");
 $stmtToday->execute([$today]);
 $todayOrdersCount = (int) $stmtToday->fetchColumn();
 
-$statusCounts = ['Cuci' => 0, 'Gosok' => 0, 'Selesai' => 0];
+$statusCounts = ['Cuci' => 0, 'Gosok' => 0, 'Selesai' => 0, 'Dibatalkan' => 0];
 foreach ($pdo->query('SELECT status, COUNT(*) AS cnt FROM orders GROUP BY status')->fetchAll() as $row) {
     $statusCounts[(string) $row['status']] = (int) $row['cnt'];
 }
+$pendingCancelCount = (int) $pdo->query("SELECT COUNT(*) FROM orders WHERE cancel_request_status = 'Pending' AND status != 'Dibatalkan'")->fetchColumn();
 
 $totalCustomers = (int) $pdo->query('SELECT COUNT(*) FROM customers')->fetchColumn();
 
-$stmtWeight = $pdo->prepare('SELECT COALESCE(SUM(weight_kg), 0) FROM orders WHERE DATE(entry_date) = ?');
+$stmtWeight = $pdo->prepare(
+    "SELECT COALESCE(SUM(CASE WHEN s.unit_type = 'kg' THEN o.weight_kg ELSE 0 END), 0) AS today_kg,
+            COALESCE(SUM(CASE WHEN s.unit_type != 'kg' THEN o.weight_kg ELSE 0 END), 0) AS today_satuan
+     FROM orders o
+     JOIN services s ON s.id = o.service_id
+     WHERE DATE(o.entry_date) = ? AND o.status != 'Dibatalkan'"
+);
 $stmtWeight->execute([$today]);
-$todayWeightKg = (float) $stmtWeight->fetchColumn();
+$weightRow = $stmtWeight->fetch() ?: [];
+$todayWeightKg = (float) ($weightRow['today_kg'] ?? 0);
+$todaySatuanCount = (float) ($weightRow['today_satuan'] ?? 0);
 
 $todayRevenue = 0;
 if ($isKepala) {
@@ -30,7 +39,7 @@ if ($isKepala) {
         "SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0)
          FROM orders o
          LEFT JOIN payments p ON p.order_id = o.id
-         WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND DATE(o.entry_date) = ?"
+         WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND DATE(o.entry_date) = ? AND o.status != 'Dibatalkan'"
     );
     $stmtRev->execute([$today]);
     $todayRevenue = (int) $stmtRev->fetchColumn();
@@ -41,12 +50,18 @@ $chartLabels = [];
 $chartPrimary = [];
 $chartOrders = [];
 
-$stmtDayOrders = $pdo->prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(weight_kg), 0) AS wt FROM orders WHERE DATE(entry_date) = ?');
+$stmtDayOrders = $pdo->prepare(
+    "SELECT COUNT(*) AS cnt,
+            COALESCE(SUM(CASE WHEN s.unit_type = 'kg' THEN o.weight_kg ELSE 0 END), 0) AS wt
+     FROM orders o
+     JOIN services s ON s.id = o.service_id
+     WHERE DATE(o.entry_date) = ? AND o.status != 'Dibatalkan'"
+);
 $stmtDayRev = $pdo->prepare(
     "SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0)
      FROM orders o
      LEFT JOIN payments p ON p.order_id = o.id
-     WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND DATE(o.entry_date) = ?"
+     WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND DATE(o.entry_date) = ? AND o.status != 'Dibatalkan'"
 );
 
 for ($offset = -6; $offset <= 0; $offset++) {
@@ -68,9 +83,11 @@ for ($offset = -6; $offset <= 0; $offset++) {
 // 8 pesanan terbaru
 $recentOrders = $pdo->query(
     "SELECT o.id, o.order_number, o.entry_date, o.weight_kg, o.total_amount, o.status,
+            o.cancel_request_status,
             COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
             COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS customer_phone,
             s.name AS service_name,
+            s.unit_type AS service_unit_type,
             COALESCE(p.payment_status, 'Belum Lunas') AS payment_status
      FROM orders o
      LEFT JOIN customers c ON c.id = o.customer_id
@@ -103,6 +120,18 @@ require __DIR__ . '/includes/layout_start.php';
       <?php endif; ?>
     </div>
   </div>
+
+  <?php if ($isKepala && $pendingCancelCount > 0): ?>
+    <div class="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <p class="text-sm font-semibold text-amber-900">Ada <?= $pendingCancelCount ?> pengajuan pembatalan pesanan menunggu persetujuan</p>
+        <p class="text-xs text-amber-800 mt-0.5">Tinjau alasan pembatalan yang dikirim pegawai di halaman Kelola Pesanan.</p>
+      </div>
+      <a href="orders.php?cancel_status=Pending" class="px-3.5 py-2 text-xs font-semibold text-amber-900 bg-amber-200 hover:bg-amber-300 rounded-lg whitespace-nowrap self-start sm:self-center">
+        Tinjau Pengajuan (<?= $pendingCancelCount ?>)
+      </a>
+    </div>
+  <?php endif; ?>
 
   <!-- 6 KPI Cards -->
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
@@ -146,7 +175,9 @@ require __DIR__ . '/includes/layout_start.php';
       <div class="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
         <p class="text-xs font-medium text-slate-600">Berat Hari Ini</p>
         <p class="text-2xl font-bold font-mono tabular-nums text-slate-900"><?= e(format_weight($todayWeightKg)) ?></p>
-        <p class="text-xs text-slate-500">Total beban cucian masuk</p>
+        <p class="text-xs text-slate-500">
+          <?= $todaySatuanCount > 0 ? '+ ' . rtrim(rtrim(number_format($todaySatuanCount, 1, ',', '.'), '0'), ',') . ' item satuan masuk' : 'Total beban cucian masuk' ?>
+        </p>
       </div>
     <?php endif; ?>
   </div>
@@ -191,7 +222,7 @@ require __DIR__ . '/includes/layout_start.php';
             <th class="py-3 px-4">Pelanggan</th>
             <th class="py-3 px-4">Layanan</th>
             <th class="py-3 px-4">Tanggal Masuk</th>
-            <th class="py-3 px-4 text-right">Berat</th>
+            <th class="py-3 px-4 text-right">Jumlah</th>
             <th class="py-3 px-4 text-right">Total</th>
             <th class="py-3 px-4">Pembayaran</th>
             <th class="py-3 px-4">Status</th>
@@ -212,10 +243,15 @@ require __DIR__ . '/includes/layout_start.php';
                 </td>
                 <td class="py-3 px-4 text-slate-700 whitespace-nowrap"><?= e($o['service_name']) ?></td>
                 <td class="py-3 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap"><?= e(format_date_id((string) $o['entry_date'], true)) ?></td>
-                <td class="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap"><?= e(format_weight($o['weight_kg'])) ?></td>
+                <td class="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap"><?= e(format_quantity($o['weight_kg'], $o['service_unit_type'] ?? 'kg')) ?></td>
                 <td class="py-3 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap"><?= e(format_rupiah((int) $o['total_amount'])) ?></td>
                 <td class="py-3 px-4"><?= render_payment_status_badge((string) $o['payment_status']) ?></td>
-                <td class="py-3 px-4"><?= render_order_status_badge((string) $o['status']) ?></td>
+                <td class="py-3 px-4 space-y-1">
+                  <div><?= render_order_status_badge((string) $o['status']) ?></div>
+                  <?php if ($o['status'] !== 'Dibatalkan' && ($badge = render_cancel_request_badge($o['cancel_request_status'] ?? null)) !== ''): ?>
+                    <div><?= $badge ?></div>
+                  <?php endif; ?>
+                </td>
               </tr>
             <?php endforeach; ?>
           <?php endif; ?>

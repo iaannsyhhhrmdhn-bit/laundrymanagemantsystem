@@ -73,7 +73,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo->rollBack();
                     set_flash('error', 'Data pelanggan tidak ditemukan.');
                 } else {
-                    $cntStmt = $pdo->prepare("SELECT COUNT(*) FROM orders WHERE customer_id = ? AND status != 'Selesai'");
+                    $cntStmt = $pdo->prepare("SELECT COUNT(*) FROM orders WHERE customer_id = ? AND status IN ('Cuci', 'Gosok')");
                     $cntStmt->execute([$id]);
                     $activeOrderCount = (int) $cntStmt->fetchColumn();
 
@@ -113,9 +113,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $search = trim((string) ($_GET['q'] ?? ''));
 $sql = "SELECT c.id, c.customer_code, c.name, c.phone, c.address, c.created_at,
-               COUNT(o.id) AS order_count,
-               COALESCE(SUM(CASE WHEN o.status != 'Selesai' THEN 1 ELSE 0 END), 0) AS active_order_count,
-               COALESCE(SUM(o.total_amount), 0) AS total_spent
+               COUNT(CASE WHEN o.status != 'Dibatalkan' THEN o.id END) AS order_count,
+               COALESCE(SUM(CASE WHEN o.status IN ('Cuci', 'Gosok') THEN 1 ELSE 0 END), 0) AS active_order_count,
+               COALESCE(SUM(CASE WHEN o.status != 'Dibatalkan' THEN o.total_amount ELSE 0 END), 0) AS total_spent
         FROM customers c
         LEFT JOIN orders o ON o.customer_id = c.id";
 $params = [];

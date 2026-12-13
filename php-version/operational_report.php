@@ -55,9 +55,11 @@ $range = resolve_period_range(
 $stmt = $pdo->prepare(
     "SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
             o.weight_kg, o.price_per_kg, o.total_amount, o.status,
+            o.cancel_request_status,
             COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
             COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS customer_phone,
             s.name AS service_name,
+            s.unit_type AS service_unit_type,
             COALESCE(p.payment_status, 'Belum Lunas') AS payment_status
      FROM orders o
      LEFT JOIN customers c ON c.id = o.customer_id
@@ -69,16 +71,29 @@ $stmt = $pdo->prepare(
 $stmt->execute([$range['start'], $range['end']]);
 $orders = $stmt->fetchAll();
 
-$totalOrders = count($orders);
+$totalOrders = 0;
 $completedOrders = 0;
 $washingOrders = 0;
 $ironingOrders = 0;
+$cancelledOrders = 0;
 $totalWeightKg = 0.0;
+$totalSatuanCount = 0.0;
 $dailyMap = [];
 
 foreach (array_reverse($orders) as $o) {
-    $totalWeightKg += (float) $o['weight_kg'];
     $st = (string) $o['status'];
+    if ($st === 'Dibatalkan') {
+        $cancelledOrders++;
+        continue;
+    }
+
+    $totalOrders++;
+    if (($o['service_unit_type'] ?? 'kg') === 'kg') {
+        $totalWeightKg += (float) $o['weight_kg'];
+    } else {
+        $totalSatuanCount += (float) $o['weight_kg'];
+    }
+
     if ($st === 'Selesai') {
         $completedOrders++;
     } elseif ($st === 'Cuci') {
@@ -152,9 +167,9 @@ require __DIR__ . '/includes/layout_start.php';
   <!-- Ringkasan -->
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
     <div class="bg-white border border-slate-200 rounded-xl p-4">
-      <p class="text-xs font-medium text-slate-600">Total Pesanan</p>
+      <p class="text-xs font-medium text-slate-600">Total Pesanan Aktif/Selesai</p>
       <p class="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-2"><?= $totalOrders ?></p>
-      <p class="text-xs text-slate-500 mt-0.5">Pesanan pada periode dipilih</p>
+      <p class="text-xs text-slate-500 mt-0.5"><?= $cancelledOrders > 0 ? "{$cancelledOrders} pesanan dibatalkan (tidak dihitung)" : 'Pesanan pada periode dipilih' ?></p>
     </div>
     <div class="bg-white border border-slate-200 rounded-xl p-4">
       <p class="text-xs font-medium text-emerald-700">Pesanan Selesai</p>
@@ -167,9 +182,11 @@ require __DIR__ . '/includes/layout_start.php';
       <p class="text-xs text-slate-500 mt-0.5"><?= $washingOrders ?> Cuci · <?= $ironingOrders ?> Gosok</p>
     </div>
     <div class="bg-white border border-slate-200 rounded-xl p-4">
-      <p class="text-xs font-medium text-slate-600">Total Berat Cucian</p>
+      <p class="text-xs font-medium text-slate-600">Total Berat &amp; Satuan</p>
       <p class="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-2"><?= e(format_weight($totalWeightKg)) ?></p>
-      <p class="text-xs text-slate-500 mt-0.5">Akumulasi kilogram cucian</p>
+      <p class="text-xs text-slate-500 mt-0.5">
+        <?= $totalSatuanCount > 0 ? '+ ' . rtrim(rtrim(number_format($totalSatuanCount, 1, ',', '.'), '0'), ',') . ' item satuan' : 'Akumulasi kilogram cucian' ?>
+      </p>
     </div>
   </div>
 
@@ -196,7 +213,7 @@ require __DIR__ . '/includes/layout_start.php';
             <th class="py-3 px-4">Pelanggan</th>
             <th class="py-3 px-4">Tanggal Masuk</th>
             <th class="py-3 px-4">Layanan</th>
-            <th class="py-3 px-4 text-right">Berat</th>
+            <th class="py-3 px-4 text-right">Jumlah</th>
             <th class="py-3 px-4 text-right">Total</th>
             <th class="py-3 px-4">Pembayaran</th>
             <th class="py-3 px-4">Status</th>
@@ -208,15 +225,20 @@ require __DIR__ . '/includes/layout_start.php';
             <tr><td colspan="9" class="py-10 text-center text-slate-500">Tidak ada transaksi pada periode ini.</td></tr>
           <?php else: ?>
             <?php foreach ($orders as $o): ?>
-              <tr class="hover:bg-slate-50/70">
+              <tr class="hover:bg-slate-50/70 <?= $o['status'] === 'Dibatalkan' ? 'opacity-65' : '' ?>">
                 <td class="py-3 px-4 font-mono text-xs font-semibold text-blue-700 whitespace-nowrap"><?= e($o['order_number']) ?></td>
                 <td class="py-3 px-4 font-medium text-slate-900"><?= e($o['customer_name']) ?></td>
                 <td class="py-3 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap"><?= e(format_date_id((string) $o['entry_date'], true)) ?></td>
                 <td class="py-3 px-4 text-slate-700"><?= e($o['service_name']) ?></td>
-                <td class="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap"><?= e(format_weight($o['weight_kg'])) ?></td>
+                <td class="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap"><?= e(format_quantity($o['weight_kg'], $o['service_unit_type'] ?? 'kg')) ?></td>
                 <td class="py-3 px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap"><?= e(format_rupiah((int) $o['total_amount'])) ?></td>
                 <td class="py-3 px-4"><?= render_payment_status_badge((string) $o['payment_status']) ?></td>
-                <td class="py-3 px-4"><?= render_order_status_badge((string) $o['status']) ?></td>
+                <td class="py-3 px-4 space-y-1">
+                  <div><?= render_order_status_badge((string) $o['status']) ?></div>
+                  <?php if ($o['status'] !== 'Dibatalkan' && ($badge = render_cancel_request_badge($o['cancel_request_status'] ?? null)) !== ''): ?>
+                    <div><?= $badge ?></div>
+                  <?php endif; ?>
+                </td>
                 <td class="py-3 px-4 text-right no-print">
                   <form method="post" class="inline" data-order="<?= e($o['order_number']) ?>" onsubmit="return confirm('Hapus riwayat pesanan ' + this.dataset.order + '? Transaksi ini juga akan dihapus dari Kelola Pesanan dan Laporan Keuangan.');">
                     <?= csrf_field() ?>

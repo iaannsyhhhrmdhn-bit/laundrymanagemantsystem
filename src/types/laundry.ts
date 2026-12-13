@@ -1,5 +1,7 @@
 export type UserRole = 'kepala_toko' | 'pegawai';
-export type OrderStatus = 'Cuci' | 'Gosok' | 'Selesai';
+export type OrderStatus = 'Cuci' | 'Gosok' | 'Selesai' | 'Dibatalkan';
+export type CancelRequestStatus = 'None' | 'Pending' | 'Approved' | 'Rejected';
+export type ServiceUnitType = 'kg' | 'pcs' | 'pasang';
 export type PaymentStatus = 'Lunas' | 'Belum Lunas';
 export type PaymentMethod = 'Tunai' | 'QRIS' | 'Transfer Bank';
 
@@ -37,6 +39,8 @@ export interface Customer {
 export interface ServiceItem {
   id: number;
   name: string;
+  category: string;
+  unit_type: ServiceUnitType;
   price_per_kg: number;
   estimated_hours: number;
   description: string;
@@ -52,6 +56,8 @@ export interface Order {
   customer_address?: string;
   service_id: number;
   service_name: string;
+  service_category?: string;
+  service_unit_type?: ServiceUnitType;
   estimated_hours?: number;
   entry_date: string;
   estimated_finish_date: string;
@@ -60,6 +66,16 @@ export interface Order {
   total_amount: number;
   status: OrderStatus;
   notes: string;
+  cancel_request_status?: CancelRequestStatus;
+  cancel_reason?: string;
+  cancel_requested_by?: number | null;
+  cancel_requested_by_name?: string;
+  cancel_requested_at?: string | null;
+  cancel_reviewed_by_name?: string;
+  cancel_review_note?: string;
+  cancel_reviewed_at?: string | null;
+  customer_notified?: number;
+  customer_notified_at?: string | null;
   payment_method: PaymentMethod;
   payment_status: PaymentStatus;
   paid_at?: string | null;
@@ -95,8 +111,11 @@ export interface DashboardResponse {
     washingCount: number;
     ironingCount: number;
     completedCount: number;
+    cancelledCount?: number;
+    pendingCancelCount?: number;
     totalCustomers: number;
     todayWeightKg: number;
+    todaySatuanCount?: number;
     todayRevenue: number | null;
   };
   chartData: Array<{
@@ -115,9 +134,11 @@ export interface OperationalReportResponse {
     totalOrders: number;
     completedOrders: number;
     inProgressOrders: number;
+    cancelledOrders?: number;
     washingOrders: number;
     ironingOrders: number;
     totalWeightKg: number;
+    totalSatuanCount?: number;
   };
   chartData: Array<{
     date: string;

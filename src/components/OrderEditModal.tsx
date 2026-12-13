@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { apiFetch } from '../services/api';
 import type { Order, PaymentMethod, PaymentStatus, ServiceItem } from '../types/laundry';
-import { formatRupiah } from '../utils/format';
+import { formatRupiah, formatUnitLabel } from '../utils/format';
 
 interface OrderEditModalProps {
   order: Order | null;
@@ -38,8 +38,22 @@ export function OrderEditModal({
   const [notes, setNotes] = useState<string>(order?.notes ?? '');
   const [saving, setSaving] = useState(false);
 
+  const groupedServices = useMemo(() => {
+    const groups = new Map<string, ServiceItem[]>();
+    for (const s of services) {
+      const cat = s.category || 'Kiloan';
+      const arr = groups.get(cat) ?? [];
+      arr.push(s);
+      groups.set(cat, arr);
+    }
+    return Array.from(groups.entries());
+  }, [services]);
+
   if (!order) return null;
 
+  const selectedService = services.find((s) => s.id === serviceId);
+  const unitLabel = formatUnitLabel(selectedService?.unit_type ?? order.service_unit_type);
+  const isSatuan = unitLabel === 'pcs' || unitLabel === 'pasang';
   const computedTotal = Math.round((Number(weightKg) || 0) * (Number(pricePerKg) || 0));
 
   const handleServiceChange = (newServiceId: number) => {
@@ -55,11 +69,11 @@ export function OrderEditModal({
     const w = Number(weightKg);
     const p = Number(pricePerKg);
     if (!Number.isFinite(w) || w <= 0) {
-      onError('Berat cucian harus lebih dari 0 kg.');
+      onError(isSatuan ? `Jumlah item harus lebih dari 0 ${unitLabel}.` : 'Berat cucian harus lebih dari 0 kg.');
       return;
     }
     if (!Number.isFinite(p) || p <= 0) {
-      onError('Harga per kg harus lebih dari Rp 0.');
+      onError(`Harga per ${unitLabel} harus lebih dari Rp 0.`);
       return;
     }
 
@@ -124,10 +138,14 @@ export function OrderEditModal({
               onChange={(e) => handleServiceChange(Number(e.target.value))}
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              {services.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({formatRupiah(s.price_per_kg)}/kg)
-                </option>
+              {groupedServices.map(([cat, items]) => (
+                <optgroup key={cat} label={cat}>
+                  {items.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({formatRupiah(s.price_per_kg)}/{formatUnitLabel(s.unit_type)})
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -135,12 +153,12 @@ export function OrderEditModal({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                Berat Cucian (kg)
+                {isSatuan ? `Jumlah (${unitLabel})` : 'Berat Cucian (kg)'}
               </label>
               <input
                 type="number"
-                step="0.1"
-                min="0.1"
+                step={isSatuan ? '1' : '0.1'}
+                min={isSatuan ? '1' : '0.1'}
                 required
                 value={weightKg}
                 onChange={(e) => setWeightKg(e.target.value)}
@@ -149,7 +167,7 @@ export function OrderEditModal({
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                Harga per Kg (Rp)
+                Harga per {unitLabel} (Rp)
               </label>
               <input
                 type="number"

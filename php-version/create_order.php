@@ -6,15 +6,55 @@ require_once __DIR__ . '/includes/functions.php';
 $user = require_role('kepala_toko');
 $pdo = get_db();
 
+// Proses ubah tarif layanan bawaan web
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'update_service_price') {
+    if (!verify_csrf()) {
+        set_flash('error', 'Token keamanan tidak valid.');
+        redirect('create_order.php');
+    }
+
+    $svcId = (int) ($_POST['service_id'] ?? 0);
+    $newPrice = (int) round((float) ($_POST['price_per_kg'] ?? 0));
+    if ($svcId <= 0 || $newPrice < 500) {
+        set_flash('error', 'Harga layanan minimal Rp 500.');
+    } else {
+        $upd = $pdo->prepare('UPDATE services SET price_per_kg = ? WHERE id = ?');
+        $upd->execute([$newPrice, $svcId]);
+        set_flash('success', 'Tarif layanan berhasil diperbarui.');
+    }
+    redirect('create_order.php?open_tarif=1');
+}
+
 $customers = $pdo->query('SELECT id, customer_code, name, phone FROM customers ORDER BY name ASC')->fetchAll();
-$services = $pdo->query('SELECT id, name, price_per_kg, estimated_hours, description FROM services WHERE is_active = 1 ORDER BY id ASC')->fetchAll();
+$services = $pdo->query('SELECT id, name, category, unit_type, price_per_kg, estimated_hours, description FROM services WHERE is_active = 1 ORDER BY id ASC')->fetchAll();
+
+$groupedServices = [];
+$categoriesOrder = ['Kiloan', 'Karpet', 'Tas & Sepatu', 'Gorden', 'Boneka'];
+foreach ($categoriesOrder as $cat) {
+    $groupedServices[$cat] = [];
+}
+foreach ($services as $s) {
+    $cat = (string) ($s['category'] ?? 'Kiloan');
+    if (!isset($groupedServices[$cat])) {
+        $groupedServices[$cat] = [];
+    }
+    $groupedServices[$cat][] = $s;
+}
 
 $nowInput = date('Y-m-d\TH:i');
-$defaultService = $services[0] ?? ['id' => 1, 'price_per_kg' => 7000, 'estimated_hours' => 48];
+$defaultService = $services[0] ?? [
+    'id' => 1,
+    'name' => 'Cuci Komplit Reguler',
+    'category' => 'Kiloan',
+    'unit_type' => 'kg',
+    'price_per_kg' => 25000,
+    'estimated_hours' => 48,
+];
+$defaultUnit = format_unit_label((string) ($defaultService['unit_type'] ?? 'kg'));
 $defaultEst = date('Y-m-d\TH:i', strtotime('+' . (int) $defaultService['estimated_hours'] . ' hours'));
 $previewOrderNumber = generate_order_number($pdo, date('Y-m-d'));
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? 'create_order') === 'create_order') {
     if (!verify_csrf()) {
         set_flash('error', 'Token keamanan tidak valid.');
         redirect('create_order.php');
@@ -48,9 +88,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($serviceId <= 0) {
         set_flash('error', 'Jenis layanan laundry wajib dipilih.');
     } elseif ($weightKg <= 0 || $weightKg > 500) {
-        set_flash('error', 'Berat cucian harus berupa angka antara 0,1 dan 500 kg.');
+        set_flash('error', 'Jumlah/berat cucian harus berupa angka antara 0,1 dan 500.');
     } elseif ($pricePerKg <= 0) {
-        set_flash('error', 'Harga per kilogram harus lebih dari Rp 0.');
+        set_flash('error', 'Harga satuan harus lebih dari Rp 0.');
     } elseif ($entryTs === false || $estTs === false) {
         set_flash('error', 'Tanggal masuk dan estimasi selesai wajib valid.');
     } elseif ($mode === 'existing' && $customerId <= 0) {
@@ -61,9 +101,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $pdo->beginTransaction();
 
-            $svcCheck = $pdo->prepare('SELECT id FROM services WHERE id = ? LIMIT 1');
+            $svcCheck = $pdo->prepare('SELECT id, unit_type FROM services WHERE id = ? LIMIT 1');
             $svcCheck->execute([$serviceId]);
-            if (!$svcCheck->fetch()) {
+            $svcRow = $svcCheck->fetch();
+            if (!$svcRow) {
                 throw new RuntimeException('Layanan laundry yang dipilih tidak ditemukan.');
             }
 
@@ -162,19 +203,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+$openTarifModal = ($_GET['open_tarif'] ?? '') === '1';
 $pageTitle = 'Catat Pesanan';
 $activeMenu = 'create-order';
 require __DIR__ . '/includes/layout_start.php';
 ?>
 
 <div class="space-y-6">
-  <div>
-    <h1 class="font-display text-2xl font-bold text-slate-900">Catat Pesanan Laundry Baru</h1>
-    <p class="text-sm text-slate-600 mt-0.5">Masukkan data pelanggan dan detail cucian. Total pembayaran dihitung otomatis.</p>
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div>
+      <h1 class="font-display text-2xl font-bold text-slate-900">Catat Pesanan Laundry Baru</h1>
+      <p class="text-sm text-slate-600 mt-0.5">Mendukung layanan kiloan maupun satuan (karpet, tas, sepatu, gorden, dan boneka) dengan tarif otomatis.</p>
+    </div>
+    <button type="button" onclick="openTarifModal()"
+            class="px-4 py-2 text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap self-start">
+      Daftar &amp; Atur Tarif Layanan
+    </button>
   </div>
 
   <form method="post" class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
     <?= csrf_field() ?>
+    <input type="hidden" name="action" value="create_order">
     <input type="hidden" name="customer_mode" id="customer_mode" value="<?= empty($customers) ? 'new' : 'existing' ?>">
 
     <!-- Kolom Kiri -->
@@ -252,30 +301,53 @@ require __DIR__ . '/includes/layout_start.php';
           </div>
         </div>
 
+        <!-- Filter Kategori Layanan -->
+        <div>
+          <span class="block text-xs font-medium text-slate-500 mb-2">Filter Kategori Layanan</span>
+          <div class="flex flex-wrap gap-1.5" id="category-tabs">
+            <?php foreach (['Semua', 'Kiloan', 'Karpet', 'Tas & Sepatu', 'Gorden', 'Boneka'] as $idx => $catLabel): ?>
+              <button type="button"
+                      data-cat="<?= e($catLabel) ?>"
+                      onclick="filterServiceCategory('<?= e($catLabel) ?>')"
+                      class="cat-btn px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors <?= $idx === 0 ? 'bg-blue-600 text-white border-blue-600' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100' ?>">
+                <?= e($catLabel) ?>
+              </button>
+            <?php endforeach; ?>
+          </div>
+        </div>
+
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div class="sm:col-span-3">
             <label class="block text-sm font-medium text-slate-700 mb-1">Jenis Layanan Laundry</label>
             <select name="service_id" id="service_id" onchange="onServiceChange()"
                     class="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
-              <?php foreach ($services as $s): ?>
-                <option value="<?= (int) $s['id'] ?>"
-                        data-price="<?= (int) $s['price_per_kg'] ?>"
-                        data-hours="<?= (int) $s['estimated_hours'] ?>"
-                        data-name="<?= e($s['name']) ?>">
-                  <?= e($s['name']) ?> — <?= e(format_rupiah((int) $s['price_per_kg'])) ?>/kg (Estimasi <?= (int) $s['estimated_hours'] ?> jam)
-                </option>
+              <?php foreach ($groupedServices as $catName => $items): ?>
+                <?php if (empty($items)) continue; ?>
+                <optgroup label="<?= e($catName) ?>" data-cat="<?= e($catName) ?>">
+                  <?php foreach ($items as $s): ?>
+                    <?php $u = format_unit_label((string) ($s['unit_type'] ?? 'kg')); ?>
+                    <option value="<?= (int) $s['id'] ?>"
+                            data-cat="<?= e($catName) ?>"
+                            data-unit="<?= e($u) ?>"
+                            data-price="<?= (int) $s['price_per_kg'] ?>"
+                            data-hours="<?= (int) $s['estimated_hours'] ?>"
+                            data-name="<?= e($s['name']) ?>">
+                      <?= e($s['name']) ?> — <?= e(format_rupiah((int) $s['price_per_kg'])) ?>/<?= e($u) ?> (Estimasi <?= (int) $s['estimated_hours'] ?> jam)
+                    </option>
+                  <?php endforeach; ?>
+                </optgroup>
               <?php endforeach; ?>
             </select>
           </div>
 
           <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">Berat Cucian (kg)</label>
+            <label id="label_weight" class="block text-sm font-medium text-slate-700 mb-1">Berat Cucian (kg)</label>
             <input type="number" name="weight_kg" id="weight_kg" step="0.1" min="0.1" max="500" required value="3" oninput="recalcTotal()"
                    class="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
           </div>
 
           <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">Harga per Kg (Rp)</label>
+            <label id="label_price" class="block text-sm font-medium text-slate-700 mb-1">Harga per Kg (Rp)</label>
             <input type="number" name="price_per_kg" id="price_per_kg" step="500" min="500" required value="<?= (int) $defaultService['price_per_kg'] ?>" oninput="recalcTotal()"
                    class="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
           </div>
@@ -289,7 +361,7 @@ require __DIR__ . '/includes/layout_start.php';
 
         <div>
           <label class="block text-sm font-medium text-slate-700 mb-1">Catatan Tambahan</label>
-          <textarea name="notes" rows="3" placeholder="Contoh: Pisahkan kemeja putih, pewangi lembut, dll."
+          <textarea name="notes" rows="3" placeholder="Contoh: Pisahkan kemeja putih, gorden ruang tamu 2 lembar, sepatu putih bersihkan solnya."
                     class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"></textarea>
         </div>
       </div>
@@ -304,19 +376,19 @@ require __DIR__ . '/includes/layout_start.php';
           <span>No. Transaksi</span>
           <span class="font-mono font-medium text-slate-900"><?= e($previewOrderNumber) ?></span>
         </div>
-        <div class="flex justify-between text-slate-600">
+        <div class="flex justify-between text-slate-600 gap-2">
           <span>Layanan</span>
           <span id="summary-service" class="font-medium text-slate-900 text-right"><?= e($defaultService['name'] ?? '-') ?></span>
         </div>
         <div class="flex justify-between text-slate-600">
           <span>Kalkulasi</span>
-          <span id="summary-formula" class="font-mono tabular-nums text-slate-900">3 kg × Rp 7.000</span>
+          <span id="summary-formula" class="font-mono tabular-nums text-slate-900">3 <?= e($defaultUnit) ?> × <?= e(format_rupiah((int) $defaultService['price_per_kg'])) ?></span>
         </div>
       </div>
 
       <div class="bg-blue-50 border border-blue-200 rounded-xl p-4">
         <p class="text-xs font-medium text-blue-700 mb-1">Total Pembayaran Otomatis</p>
-        <p id="summary-total" class="text-2xl font-bold font-mono tabular-nums text-blue-800">Rp 21.000</p>
+        <p id="summary-total" class="text-2xl font-bold font-mono tabular-nums text-blue-800"><?= e(format_rupiah(3 * (int) $defaultService['price_per_kg'])) ?></p>
       </div>
 
       <div class="space-y-3">
@@ -349,9 +421,66 @@ require __DIR__ . '/includes/layout_start.php';
   </form>
 </div>
 
+<!-- Modal Daftar & Atur Tarif Layanan -->
+<div id="tarif-modal" class="<?= $openTarifModal ? '' : 'hidden' ?> fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+  <div class="bg-white border border-slate-200 rounded-xl shadow-xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+    <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
+      <div>
+        <h2 class="text-lg font-bold text-slate-900">Daftar &amp; Atur Tarif Layanan</h2>
+        <p class="text-xs text-slate-600">Tarif bawaan web mencakup Kiloan, Karpet, Tas, Sepatu, Gorden (Kecil/Pendek/Panjang/Besar), dan Boneka (Kecil/Pendek/Panjang/Besar).</p>
+      </div>
+      <button type="button" onclick="closeTarifModal()" class="text-slate-500 hover:text-slate-800 px-2 py-1">✕</button>
+    </div>
+    <div class="overflow-y-auto p-6 space-y-5">
+      <?php foreach ($groupedServices as $catName => $items): ?>
+        <?php if (empty($items)) continue; ?>
+        <div>
+          <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2"><?= e($catName) ?></h3>
+          <div class="border border-slate-200 rounded-xl divide-y divide-slate-100">
+            <?php foreach ($items as $s): ?>
+              <?php $u = format_unit_label((string) ($s['unit_type'] ?? 'kg')); ?>
+              <form method="post" class="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <?= csrf_field() ?>
+                <input type="hidden" name="action" value="update_service_price">
+                <input type="hidden" name="service_id" value="<?= (int) $s['id'] ?>">
+                <div>
+                  <p class="text-sm font-semibold text-slate-900"><?= e($s['name']) ?></p>
+                  <p class="text-xs text-slate-500"><?= e($s['description'] ?? '') ?> · Estimasi <?= (int) $s['estimated_hours'] ?> jam</p>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-xs text-slate-500">Rp</span>
+                  <input type="number" name="price_per_kg" min="500" step="500" required value="<?= (int) $s['price_per_kg'] ?>"
+                         class="w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
+                  <span class="text-xs text-slate-500 w-14">/ <?= e($u) ?></span>
+                  <button type="submit" class="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg">
+                    Simpan
+                  </button>
+                </div>
+              </form>
+            <?php endforeach; ?>
+          </div>
+        </div>
+      <?php endforeach; ?>
+    </div>
+    <div class="px-6 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+      <button type="button" onclick="closeTarifModal()" class="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg">Tutup</button>
+    </div>
+  </div>
+</div>
+
 <script>
+  let currentUnit = '<?= e($defaultUnit) ?>';
+
   function fmtRp(n) {
     return 'Rp ' + Math.round(n).toLocaleString('id-ID');
+  }
+
+  function openTarifModal() {
+    document.getElementById('tarif-modal').classList.remove('hidden');
+  }
+
+  function closeTarifModal() {
+    document.getElementById('tarif-modal').classList.add('hidden');
   }
 
   function setCustomerMode(mode) {
@@ -378,6 +507,36 @@ require __DIR__ . '/includes/layout_start.php';
     document.getElementById('existing_phone').value = opt ? (opt.dataset.phone || '-') : '-';
   }
 
+  function filterServiceCategory(cat) {
+    document.querySelectorAll('#category-tabs .cat-btn').forEach((btn) => {
+      const active = btn.dataset.cat === cat;
+      btn.className = active
+        ? 'cat-btn px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors bg-blue-600 text-white border-blue-600'
+        : 'cat-btn px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100';
+    });
+
+    const sel = document.getElementById('service_id');
+    let firstVisibleOpt = null;
+    sel.querySelectorAll('optgroup').forEach((og) => {
+      const match = cat === 'Semua' || og.dataset.cat === cat;
+      og.hidden = !match;
+      og.disabled = !match;
+      og.querySelectorAll('option').forEach((opt) => {
+        opt.hidden = !match;
+        opt.disabled = !match;
+        if (match && !firstVisibleOpt) {
+          firstVisibleOpt = opt;
+        }
+      });
+    });
+
+    const currentOpt = sel.options[sel.selectedIndex];
+    if (currentOpt && currentOpt.hidden && firstVisibleOpt) {
+      sel.value = firstVisibleOpt.value;
+      onServiceChange();
+    }
+  }
+
   function updateEstimatedDate() {
     const entryVal = document.getElementById('entry_date').value;
     const sel = document.getElementById('service_id');
@@ -399,6 +558,32 @@ require __DIR__ . '/includes/layout_start.php';
     if (opt && opt.dataset.price) {
       document.getElementById('price_per_kg').value = opt.dataset.price;
       document.getElementById('summary-service').textContent = opt.dataset.name || '';
+      currentUnit = opt.dataset.unit || 'kg';
+
+      const wInput = document.getElementById('weight_kg');
+      const lWeight = document.getElementById('label_weight');
+      const lPrice = document.getElementById('label_price');
+
+      if (currentUnit === 'kg') {
+        lWeight.textContent = 'Berat Cucian (kg)';
+        lPrice.textContent = 'Harga per Kg (Rp)';
+        wInput.step = '0.1';
+        wInput.min = '0.1';
+      } else if (currentUnit === 'pasang') {
+        lWeight.textContent = 'Jumlah Pasang (pasang)';
+        lPrice.textContent = 'Harga per Pasang (Rp)';
+        wInput.step = '1';
+        wInput.min = '1';
+        if ((parseFloat(wInput.value) || 0) < 1) wInput.value = '1';
+        else wInput.value = String(Math.round(parseFloat(wInput.value) || 1));
+      } else {
+        lWeight.textContent = 'Jumlah Item (pcs)';
+        lPrice.textContent = 'Harga per Pcs (Rp)';
+        wInput.step = '1';
+        wInput.min = '1';
+        if ((parseFloat(wInput.value) || 0) < 1) wInput.value = '1';
+        else wInput.value = String(Math.round(parseFloat(wInput.value) || 1));
+      }
     }
     updateEstimatedDate();
     recalcTotal();
@@ -408,14 +593,14 @@ require __DIR__ . '/includes/layout_start.php';
     const w = parseFloat(document.getElementById('weight_kg').value) || 0;
     const p = parseFloat(document.getElementById('price_per_kg').value) || 0;
     const total = Math.round(w * p);
-    document.getElementById('summary-formula').textContent = w.toLocaleString('id-ID') + ' kg × ' + fmtRp(p);
+    document.getElementById('summary-formula').textContent = w.toLocaleString('id-ID') + ' ' + currentUnit + ' × ' + fmtRp(p);
     document.getElementById('summary-total').textContent = fmtRp(total);
   }
 
   <?php if (empty($customers)): ?>
     setCustomerMode('new');
   <?php endif; ?>
-  recalcTotal();
+  onServiceChange();
 </script>
 
 <?php require __DIR__ . '/includes/layout_end.php'; ?>
