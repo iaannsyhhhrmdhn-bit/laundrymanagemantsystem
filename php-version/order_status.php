@@ -62,17 +62,18 @@ if ($stageFilter !== '') {
     $params[] = $stageFilter;
 }
 if ($q !== '') {
-    $where[] = '(LOWER(o.order_number) LIKE ? OR LOWER(c.name) LIKE ?)';
+    $where[] = "(LOWER(o.order_number) LIKE ? OR LOWER(COALESCE(c.name, o.customer_name_snapshot, '')) LIKE ?)";
     $like = '%' . mb_strtolower($q) . '%';
     $params[] = $like;
     $params[] = $like;
 }
 
-$sql = 'SELECT o.id, o.order_number, o.weight_kg, o.status, o.entry_date,
-               c.name AS customer_name, s.name AS service_name
+$sql = "SELECT o.id, o.order_number, o.weight_kg, o.status, o.entry_date,
+               COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+               s.name AS service_name
         FROM orders o
-        JOIN customers c ON c.id = o.customer_id
-        JOIN services s ON s.id = o.service_id';
+        LEFT JOIN customers c ON c.id = o.customer_id
+        JOIN services s ON s.id = o.service_id";
 if (!empty($where)) {
     $sql .= ' WHERE ' . implode(' AND ', $where);
 }
@@ -91,15 +92,18 @@ $detailOrder = null;
 $history = [];
 if ($selectedId > 0) {
     $dStmt = $pdo->prepare(
-        'SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.address AS customer_address,
+        "SELECT o.*,
+                COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+                COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS customer_phone,
+                COALESCE(c.address, NULLIF(o.customer_address_snapshot, ''), '-') AS customer_address,
                 s.name AS service_name,
-                COALESCE(p.payment_method, \'Tunai\') AS payment_method,
-                COALESCE(p.payment_status, \'Belum Lunas\') AS payment_status
+                COALESCE(p.payment_method, 'Tunai') AS payment_method,
+                COALESCE(p.payment_status, 'Belum Lunas') AS payment_status
          FROM orders o
-         JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN customers c ON c.id = o.customer_id
          JOIN services s ON s.id = o.service_id
          LEFT JOIN payments p ON p.order_id = o.id
-         WHERE o.id = ? LIMIT 1'
+         WHERE o.id = ? LIMIT 1"
     );
     $dStmt->execute([$selectedId]);
     $detailOrder = $dStmt->fetch() ?: null;

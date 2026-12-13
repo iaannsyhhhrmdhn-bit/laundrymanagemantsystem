@@ -67,23 +67,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Layanan laundry yang dipilih tidak ditemukan.');
             }
 
+            $customerSnapshot = null;
             if ($mode === 'new') {
                 $normPhone = preg_replace('/[-\s]+/', '', $customerPhone);
-                $dupStmt = $pdo->prepare("SELECT id FROM customers WHERE REPLACE(REPLACE(phone, '-', ''), ' ', '') = ? LIMIT 1");
+                $dupStmt = $pdo->prepare("SELECT id, customer_code, name, phone, address FROM customers WHERE REPLACE(REPLACE(phone, '-', ''), ' ', '') = ? LIMIT 1");
                 $dupStmt->execute([$normPhone]);
-                $existingId = $dupStmt->fetchColumn();
-                if ($existingId) {
-                    $customerId = (int) $existingId;
+                $existingCust = $dupStmt->fetch();
+                if ($existingCust) {
+                    $customerId = (int) $existingCust['id'];
+                    $customerSnapshot = $existingCust;
                 } else {
                     $code = generate_customer_code($pdo);
+                    $cleanAddress = $customerAddress !== '' ? $customerAddress : '-';
                     $insCust = $pdo->prepare('INSERT INTO customers (customer_code, name, phone, address) VALUES (?, ?, ?, ?)');
-                    $insCust->execute([$code, $customerName, $customerPhone, $customerAddress !== '' ? $customerAddress : '-']);
+                    $insCust->execute([$code, $customerName, $customerPhone, $cleanAddress]);
                     $customerId = (int) $pdo->lastInsertId();
+                    $customerSnapshot = [
+                        'customer_code' => $code,
+                        'name' => $customerName,
+                        'phone' => $customerPhone,
+                        'address' => $cleanAddress,
+                    ];
                 }
             } else {
-                $custCheck = $pdo->prepare('SELECT id FROM customers WHERE id = ? LIMIT 1');
+                $custCheck = $pdo->prepare('SELECT id, customer_code, name, phone, address FROM customers WHERE id = ? LIMIT 1');
                 $custCheck->execute([$customerId]);
-                if (!$custCheck->fetch()) {
+                $customerSnapshot = $custCheck->fetch();
+                if (!$customerSnapshot) {
                     throw new RuntimeException('Data pelanggan tidak ditemukan.');
                 }
             }
@@ -95,14 +105,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $insOrder = $pdo->prepare(
                 "INSERT INTO orders (
-                    order_number, customer_id, service_id, created_by,
+                    order_number, customer_id,
+                    customer_code_snapshot, customer_name_snapshot,
+                    customer_phone_snapshot, customer_address_snapshot,
+                    service_id, created_by,
                     entry_date, estimated_finish_date, weight_kg, price_per_kg,
                     total_amount, status, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cuci', ?)"
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cuci', ?)"
             );
             $insOrder->execute([
                 $orderNumber,
                 $customerId,
+                $customerSnapshot['customer_code'],
+                $customerSnapshot['name'],
+                $customerSnapshot['phone'],
+                $customerSnapshot['address'],
                 $serviceId,
                 (int) $user['id'],
                 $entrySql,

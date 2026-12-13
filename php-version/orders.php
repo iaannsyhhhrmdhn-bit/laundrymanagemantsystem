@@ -64,7 +64,7 @@ $where = [];
 $params = [];
 
 if ($q !== '') {
-    $where[] = '(LOWER(o.order_number) LIKE ? OR LOWER(c.name) LIKE ? OR LOWER(c.phone) LIKE ?)';
+    $where[] = "(LOWER(o.order_number) LIKE ? OR LOWER(COALESCE(c.name, o.customer_name_snapshot, '')) LIKE ? OR LOWER(COALESCE(c.phone, o.customer_phone_snapshot, '')) LIKE ?)";
     $like = '%' . mb_strtolower($q) . '%';
     array_push($params, $like, $like, $like);
 }
@@ -87,14 +87,15 @@ if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
     $dateTo = '';
 }
 
-$sql = 'SELECT o.id, o.order_number, o.entry_date, o.weight_kg, o.total_amount, o.status,
-               c.name AS customer_name, c.phone AS customer_phone,
+$sql = "SELECT o.id, o.order_number, o.entry_date, o.weight_kg, o.total_amount, o.status,
+               COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+               COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS customer_phone,
                s.name AS service_name,
-               COALESCE(p.payment_status, \'Belum Lunas\') AS payment_status
+               COALESCE(p.payment_status, 'Belum Lunas') AS payment_status
         FROM orders o
-        JOIN customers c ON c.id = o.customer_id
+        LEFT JOIN customers c ON c.id = o.customer_id
         JOIN services s ON s.id = o.service_id
-        LEFT JOIN payments p ON p.order_id = o.id';
+        LEFT JOIN payments p ON p.order_id = o.id";
 if (!empty($where)) {
     $sql .= ' WHERE ' . implode(' AND ', $where);
 }

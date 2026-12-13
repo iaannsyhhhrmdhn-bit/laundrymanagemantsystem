@@ -69,15 +69,16 @@ $activeTab = ($_GET['tab'] ?? 'income') === 'expense' ? 'expense' : 'income';
 
 // Pemasukan dari pembayaran pesanan
 $incStmt = $pdo->prepare(
-    'SELECT o.id, o.order_number, o.entry_date AS transaction_date,
-            c.name AS customer_name, s.name AS service_name,
+    "SELECT o.id, o.order_number, o.entry_date AS transaction_date,
+            COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+            s.name AS service_name,
             p.amount, p.payment_method, p.payment_status
      FROM payments p
      JOIN orders o ON o.id = p.order_id
-     JOIN customers c ON c.id = o.customer_id
+     LEFT JOIN customers c ON c.id = o.customer_id
      JOIN services s ON s.id = o.service_id
      WHERE DATE(o.entry_date) BETWEEN ? AND ?
-     ORDER BY o.entry_date DESC, o.id DESC'
+     ORDER BY o.entry_date DESC, o.id DESC"
 );
 $incStmt->execute([$range['start'], $range['end']]);
 $incomes = $incStmt->fetchAll();

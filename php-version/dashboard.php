@@ -67,16 +67,17 @@ for ($offset = -6; $offset <= 0; $offset++) {
 
 // 8 pesanan terbaru
 $recentOrders = $pdo->query(
-    'SELECT o.id, o.order_number, o.entry_date, o.weight_kg, o.total_amount, o.status,
-            c.name AS customer_name, c.phone AS customer_phone,
+    "SELECT o.id, o.order_number, o.entry_date, o.weight_kg, o.total_amount, o.status,
+            COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+            COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS customer_phone,
             s.name AS service_name,
-            COALESCE(p.payment_status, \'Belum Lunas\') AS payment_status
+            COALESCE(p.payment_status, 'Belum Lunas') AS payment_status
      FROM orders o
-     JOIN customers c ON c.id = o.customer_id
+     LEFT JOIN customers c ON c.id = o.customer_id
      JOIN services s ON s.id = o.service_id
      LEFT JOIN payments p ON p.order_id = o.id
      ORDER BY o.entry_date DESC, o.id DESC
-     LIMIT 8'
+     LIMIT 8"
 )->fetchAll();
 
 $pageTitle = 'Dashboard';

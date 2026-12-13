@@ -326,11 +326,12 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
 app.get('/api/notifications', requireAuth, (_req, res) => {
   const rows = db
     .prepare(
-      `SELECT sh.id, sh.order_id, o.order_number, c.name as customer_name,
+      `SELECT sh.id, sh.order_id, o.order_number,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
               sh.previous_status, sh.new_status, sh.changed_by_name, sh.notes, sh.changed_at
        FROM status_history sh
        JOIN orders o ON o.id = sh.order_id
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        ORDER BY sh.changed_at DESC, sh.id DESC
        LIMIT 12`
     )
@@ -458,11 +459,14 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     .prepare(
       `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
               o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes, o.updated_at,
-              c.id as customer_id, c.customer_code, c.name as customer_name, c.phone as customer_phone,
+              o.customer_id as customer_id,
+              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
               s.id as service_id, s.name as service_name,
               p.payment_status, p.payment_method
        FROM orders o
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        ORDER BY o.entry_date DESC, o.id DESC
@@ -491,6 +495,7 @@ app.get('/api/customers', requireAuth, (req, res) => {
   let query = `
     SELECT c.id, c.customer_code, c.name, c.phone, c.address, c.created_at, c.updated_at,
            COUNT(o.id) as order_count,
+           COALESCE(SUM(CASE WHEN o.status != 'Selesai' THEN 1 ELSE 0 END), 0) as active_order_count,
            COALESCE(SUM(o.total_amount), 0) as total_spent
     FROM customers c
     LEFT JOIN orders o ON o.customer_id = c.id
@@ -569,11 +574,20 @@ app.put('/api/customers/:id', requireAuth, requireRole('kepala_toko'), (req, res
     return;
   }
 
-  db.prepare(
-    `UPDATE customers
-     SET name = ?, phone = ?, address = ?, updated_at = datetime('now', 'localtime')
-     WHERE id = ?`
-  ).run(name.trim(), phone.trim(), address.trim(), id);
+  const updateCustomerTx = db.transaction(() => {
+    db.prepare(
+      `UPDATE customers
+       SET name = ?, phone = ?, address = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(name.trim(), phone.trim(), address.trim(), id);
+
+    db.prepare(
+      `UPDATE orders
+       SET customer_name_snapshot = ?, customer_phone_snapshot = ?, customer_address_snapshot = ?
+       WHERE customer_id = ?`
+    ).run(name.trim(), phone.trim(), address.trim(), id);
+  });
+  updateCustomerTx();
 
   const updated = db
     .prepare(
@@ -591,28 +605,52 @@ app.delete('/api/customers/:id', requireAuth, requireRole('kepala_toko'), (req, 
     return;
   }
 
-  const orderCount = Number(
-    (
-      db.prepare(`SELECT COUNT(*) as count FROM orders WHERE customer_id = ?`).get(id) as {
-        count: number;
-      }
-    ).count
-  );
+  const result = db.transaction(() => {
+    const customer = db
+      .prepare(`SELECT id, customer_code, name, phone, address FROM customers WHERE id = ?`)
+      .get(id) as
+      | { id: number; customer_code: string; name: string; phone: string; address: string }
+      | undefined;
 
-  if (orderCount > 0) {
-    res.status(409).json({
-      error: `Pelanggan tidak dapat dihapus karena memiliki ${orderCount} riwayat pesanan aktif.`,
-    });
+    if (!customer) {
+      return { status: 404 as const, error: 'Data pelanggan tidak ditemukan.' };
+    }
+
+    const activeOrderCount = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as count FROM orders WHERE customer_id = ? AND status != 'Selesai'`)
+          .get(id) as { count: number }
+      ).count
+    );
+
+    if (activeOrderCount > 0) {
+      return {
+        status: 409 as const,
+        error: `Pelanggan tidak dapat dihapus karena masih memiliki ${activeOrderCount} pesanan yang belum selesai (Cuci/Gosok).`,
+      };
+    }
+
+    db.prepare(
+      `UPDATE orders
+       SET customer_code_snapshot = ?,
+           customer_name_snapshot = ?,
+           customer_phone_snapshot = ?,
+           customer_address_snapshot = ?,
+           customer_id = NULL
+       WHERE customer_id = ?`
+    ).run(customer.customer_code, customer.name, customer.phone, customer.address, id);
+
+    db.prepare(`DELETE FROM customers WHERE id = ?`).run(id);
+    return { status: 200 as const };
+  })();
+
+  if (result.status !== 200) {
+    res.status(result.status).json({ error: result.error });
     return;
   }
 
-  const info = db.prepare(`DELETE FROM customers WHERE id = ?`).run(id);
-  if (info.changes === 0) {
-    res.status(404).json({ error: 'Data pelanggan tidak ditemukan.' });
-    return;
-  }
-
-  res.json({ message: 'Data pelanggan berhasil dihapus.' });
+  res.json({ message: 'Data pelanggan berhasil dihapus. Riwayat pesanan selesai dan laporan tetap tersimpan.' });
 });
 
 // Orders routes
@@ -631,7 +669,9 @@ app.get('/api/orders', requireAuth, (req, res) => {
   const params: Array<string> = [];
 
   if (q) {
-    conditions.push(`(lower(o.order_number) LIKE ? OR lower(c.name) LIKE ? OR lower(c.phone) LIKE ?)`);
+    conditions.push(
+      `(lower(o.order_number) LIKE ? OR lower(COALESCE(c.name, o.customer_name_snapshot, '')) LIKE ? OR lower(COALESCE(c.phone, o.customer_phone_snapshot, '')) LIKE ?)`
+    );
     const like = `%${q}%`;
     params.push(like, like, like);
   }
@@ -654,11 +694,15 @@ app.get('/api/orders', requireAuth, (req, res) => {
       `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
               o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes,
               o.created_at, o.updated_at,
-              c.id as customer_id, c.customer_code, c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
+              o.customer_id as customer_id,
+              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
+              COALESCE(c.address, NULLIF(o.customer_address_snapshot, ''), '-') as customer_address,
               s.id as service_id, s.name as service_name,
               p.payment_method, p.payment_status, p.paid_at
        FROM orders o
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        ${whereClause}
@@ -681,11 +725,15 @@ app.get('/api/orders/:id', requireAuth, (req, res) => {
       `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
               o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes,
               o.created_at, o.updated_at,
-              c.id as customer_id, c.customer_code, c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
+              o.customer_id as customer_id,
+              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
+              COALESCE(c.address, NULLIF(o.customer_address_snapshot, ''), '-') as customer_address,
               s.id as service_id, s.name as service_name, s.estimated_hours,
               p.payment_method, p.payment_status, p.paid_at
        FROM orders o
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        WHERE o.id = ?`
@@ -765,6 +813,13 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
 
   const createTx = db.transaction(() => {
     let resolvedCustomerId = Number(customerId);
+    let resolvedCustomerSnapshot: {
+      customer_code: string;
+      name: string;
+      phone: string;
+      address: string;
+    };
+
     if (!Number.isInteger(resolvedCustomerId) || resolvedCustomerId <= 0) {
       if (
         typeof customerName !== 'string' ||
@@ -776,26 +831,55 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
       }
       const cleanPhone = customerPhone.trim();
       const existingCust = db
-        .prepare(`SELECT id FROM customers WHERE replace(replace(phone, '-', ''), ' ', '') = ? LIMIT 1`)
-        .get(cleanPhone.replace(/[-\s]/g, '')) as { id: number } | undefined;
+        .prepare(
+          `SELECT id, customer_code, name, phone, address FROM customers
+           WHERE replace(replace(phone, '-', ''), ' ', '') = ? LIMIT 1`
+        )
+        .get(cleanPhone.replace(/[-\s]/g, '')) as
+        | { id: number; customer_code: string; name: string; phone: string; address: string }
+        | undefined;
 
       if (existingCust) {
         resolvedCustomerId = Number(existingCust.id);
+        resolvedCustomerSnapshot = {
+          customer_code: existingCust.customer_code,
+          name: existingCust.name,
+          phone: existingCust.phone,
+          address: existingCust.address,
+        };
       } else {
         const custCode = generateNextCustomerCode();
+        const cleanName = customerName.trim();
+        const cleanAddr = (customerAddress || '-').trim();
         const custRes = db
           .prepare(
             `INSERT INTO customers (customer_code, name, phone, address, created_at, updated_at)
              VALUES (?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`
           )
-          .run(custCode, customerName.trim(), cleanPhone, (customerAddress || '-').trim());
+          .run(custCode, cleanName, cleanPhone, cleanAddr);
         resolvedCustomerId = Number(custRes.lastInsertRowid);
+        resolvedCustomerSnapshot = {
+          customer_code: custCode,
+          name: cleanName,
+          phone: cleanPhone,
+          address: cleanAddr,
+        };
       }
     } else {
-      const custExists = db.prepare(`SELECT id FROM customers WHERE id = ?`).get(resolvedCustomerId);
+      const custExists = db
+        .prepare(`SELECT id, customer_code, name, phone, address FROM customers WHERE id = ?`)
+        .get(resolvedCustomerId) as
+        | { id: number; customer_code: string; name: string; phone: string; address: string }
+        | undefined;
       if (!custExists) {
         throw new Error('VALIDATION:Data pelanggan yang dipilih tidak ditemukan.');
       }
+      resolvedCustomerSnapshot = {
+        customer_code: custExists.customer_code,
+        name: custExists.name,
+        phone: custExists.phone,
+        address: custExists.address,
+      };
     }
 
     const orderNumber = generateNextOrderNumber(entryDate);
@@ -814,14 +898,21 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
     const orderRes = db
       .prepare(
         `INSERT INTO orders (
-          order_number, customer_id, service_id, created_by,
+          order_number, customer_id,
+          customer_code_snapshot, customer_name_snapshot,
+          customer_phone_snapshot, customer_address_snapshot,
+          service_id, created_by,
           entry_date, estimated_finish_date, weight_kg, price_per_kg,
           total_amount, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cuci', ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Cuci', ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`
       )
       .run(
         orderNumber,
         resolvedCustomerId,
+        resolvedCustomerSnapshot.customer_code,
+        resolvedCustomerSnapshot.name,
+        resolvedCustomerSnapshot.phone,
+        resolvedCustomerSnapshot.address,
         parsedServiceId,
         req.user?.id ?? null,
         cleanEntryDate,
@@ -863,10 +954,13 @@ app.post('/api/orders', requireAuth, requireRole('kepala_toko'), (req: Authentic
     const newOrderId = createTx();
     const createdOrder = db
       .prepare(
-        `SELECT o.*, c.customer_code, c.name as customer_name, c.phone as customer_phone,
+        `SELECT o.*,
+                COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+                COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+                COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
                 s.name as service_name, p.payment_method, p.payment_status
          FROM orders o
-         JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN customers c ON c.id = o.customer_id
          JOIN services s ON s.id = o.service_id
          LEFT JOIN payments p ON p.order_id = o.id
          WHERE o.id = ?`
@@ -973,10 +1067,13 @@ app.put('/api/orders/:id', requireAuth, requireRole('kepala_toko'), (req, res) =
 
   const updated = db
     .prepare(
-      `SELECT o.*, c.customer_code, c.name as customer_name, c.phone as customer_phone,
+      `SELECT o.*,
+              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
               s.name as service_name, p.payment_method, p.payment_status
        FROM orders o
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        WHERE o.id = ?`
@@ -1039,10 +1136,13 @@ app.patch('/api/orders/:id/status', requireAuth, (req: AuthenticatedRequest, res
 
   const updated = db
     .prepare(
-      `SELECT o.*, c.customer_code, c.name as customer_name, c.phone as customer_phone,
+      `SELECT o.*,
+              COALESCE(c.customer_code, NULLIF(o.customer_code_snapshot, ''), '-') as customer_code,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
               s.name as service_name, p.payment_method, p.payment_status
        FROM orders o
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        WHERE o.id = ?`
@@ -1067,11 +1167,12 @@ app.get('/api/reports/operational', requireAuth, requireRole('kepala_toko'), (re
     .prepare(
       `SELECT o.id, o.order_number, o.entry_date, o.estimated_finish_date,
               o.weight_kg, o.price_per_kg, o.total_amount, o.status,
-              c.name as customer_name, c.phone as customer_phone,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') as customer_phone,
               s.name as service_name,
               p.payment_status, p.payment_method
        FROM orders o
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        LEFT JOIN payments p ON p.order_id = o.id
        WHERE substr(o.entry_date, 1, 10) BETWEEN ? AND ?
@@ -1138,11 +1239,12 @@ app.get('/api/reports/financial', requireAuth, requireRole('kepala_toko'), (req,
   const incomes = db
     .prepare(
       `SELECT o.id, o.order_number, o.entry_date as transaction_date,
-              c.name as customer_name, s.name as service_name,
+              COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
+              s.name as service_name,
               p.amount, p.payment_method, p.payment_status
        FROM payments p
        JOIN orders o ON o.id = p.order_id
-       JOIN customers c ON c.id = o.customer_id
+       LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        WHERE substr(o.entry_date, 1, 10) BETWEEN ? AND ?
        ORDER BY o.entry_date DESC, o.id DESC`

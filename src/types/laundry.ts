@@ -30,6 +30,7 @@ export interface Customer {
   created_at: string;
   updated_at: string;
   order_count?: number;
+  active_order_count?: number;
   total_spent?: number;
 }
 
@@ -44,7 +45,7 @@ export interface ServiceItem {
 export interface Order {
   id: number;
   order_number: string;
-  customer_id: number;
+  customer_id: number | null;
   customer_code: string;
   customer_name: string;
   customer_phone: string;

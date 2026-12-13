@@ -442,7 +442,11 @@ export function initializeDatabase(): void {
     CREATE TABLE IF NOT EXISTS orders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       order_number TEXT NOT NULL UNIQUE,
-      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      customer_code_snapshot TEXT NOT NULL DEFAULT '',
+      customer_name_snapshot TEXT NOT NULL DEFAULT '',
+      customer_phone_snapshot TEXT NOT NULL DEFAULT '',
+      customer_address_snapshot TEXT NOT NULL DEFAULT '',
       service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE RESTRICT,
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       entry_date TEXT NOT NULL,
@@ -501,6 +505,98 @@ export function initializeDatabase(): void {
   if (!hasClaimedCol) {
     db.exec(`ALTER TABLE users ADD COLUMN password_claimed INTEGER NOT NULL DEFAULT 0;`);
     db.exec(`UPDATE users SET password_hash = '', password_claimed = 0;`);
+  }
+
+  // Migrasi aman untuk tabel orders: izinkan hapus pelanggan yang pesanannya sudah selesai
+  // sambil mempertahankan riwayat pesanan, pembayaran, dan laporan keuangan melalui snapshot
+  const orderCols = db.prepare(`PRAGMA table_info(orders)`).all() as Array<{
+    name: string;
+    notnull: number;
+  }>;
+  const orderTableSqlRow = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'orders'`)
+    .get() as { sql?: string } | undefined;
+  const orderTableSql = orderTableSqlRow?.sql ?? '';
+  const customerIdCol = orderCols.find((c) => c.name === 'customer_id');
+  const hasSnapshotCols = orderCols.some((c) => c.name === 'customer_name_snapshot');
+  const needsOrderCustomerMigration =
+    !hasSnapshotCols ||
+    Boolean(customerIdCol && Number(customerIdCol.notnull) === 1) ||
+    /customer_id[^,\n]*ON DELETE RESTRICT/i.test(orderTableSql);
+
+  if (needsOrderCustomerMigration) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateOrdersTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE orders_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_number TEXT NOT NULL UNIQUE,
+            customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+            customer_code_snapshot TEXT NOT NULL DEFAULT '',
+            customer_name_snapshot TEXT NOT NULL DEFAULT '',
+            customer_phone_snapshot TEXT NOT NULL DEFAULT '',
+            customer_address_snapshot TEXT NOT NULL DEFAULT '',
+            service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE RESTRICT,
+            created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            entry_date TEXT NOT NULL,
+            estimated_finish_date TEXT NOT NULL,
+            weight_kg REAL NOT NULL,
+            price_per_kg INTEGER NOT NULL,
+            total_amount INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('Cuci', 'Gosok', 'Selesai')) DEFAULT 'Cuci',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+          );
+
+          INSERT INTO orders_new (
+            id, order_number, customer_id,
+            customer_code_snapshot, customer_name_snapshot,
+            customer_phone_snapshot, customer_address_snapshot,
+            service_id, created_by, entry_date, estimated_finish_date,
+            weight_kg, price_per_kg, total_amount, status, notes,
+            created_at, updated_at
+          )
+          SELECT
+            o.id,
+            o.order_number,
+            o.customer_id,
+            COALESCE(c.customer_code, ''),
+            COALESCE(c.name, ''),
+            COALESCE(c.phone, ''),
+            COALESCE(c.address, ''),
+            o.service_id,
+            o.created_by,
+            o.entry_date,
+            o.estimated_finish_date,
+            o.weight_kg,
+            o.price_per_kg,
+            o.total_amount,
+            o.status,
+            o.notes,
+            o.created_at,
+            o.updated_at
+          FROM orders o
+          LEFT JOIN customers c ON c.id = o.customer_id;
+
+          DROP TABLE orders;
+          ALTER TABLE orders_new RENAME TO orders;
+
+          CREATE INDEX IF NOT EXISTS idx_orders_entry_date ON orders(entry_date);
+          CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+          CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
+        `);
+      });
+      migrateOrdersTx();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+
+    const fkIssues = db.prepare(`PRAGMA foreign_key_check`).all();
+    if (fkIssues.length > 0) {
+      throw new Error('Integritas relasi database tidak valid setelah migrasi tabel orders.');
+    }
   }
 
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
@@ -584,10 +680,13 @@ function seedInitialData(): void {
 
     const insertOrder = db.prepare(`
       INSERT INTO orders (
-        order_number, customer_id, service_id, created_by,
+        order_number, customer_id,
+        customer_code_snapshot, customer_name_snapshot,
+        customer_phone_snapshot, customer_address_snapshot,
+        service_id, created_by,
         entry_date, estimated_finish_date, weight_kg, price_per_kg,
         total_amount, status, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const insertPayment = db.prepare(`
@@ -728,9 +827,14 @@ function seedInitialData(): void {
       const pad = (n: number) => String(n).padStart(2, '0');
       const estFinishStr = `${estFinishDateObj.getFullYear()}-${pad(estFinishDateObj.getMonth() + 1)}-${pad(estFinishDateObj.getDate())} ${pad(estFinishDateObj.getHours())}:${pad(estFinishDateObj.getMinutes())}:00`;
 
+      const cust = customers[o.custIdx];
       const orderRes = insertOrder.run(
         orderNumber,
         customerIds[o.custIdx],
+        cust[0],
+        cust[1],
+        cust[2],
+        cust[3],
         serviceIds[o.svcIdx],
         kepalaId,
         entryStr,

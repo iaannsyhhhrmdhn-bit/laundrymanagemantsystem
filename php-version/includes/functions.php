@@ -343,13 +343,14 @@ function render_payment_status_badge(string $status): string
 function fetch_recent_notifications(PDO $pdo, int $limit = 10): array
 {
     $stmt = $pdo->prepare(
-        'SELECT sh.id, sh.order_id, o.order_number, c.name AS customer_name,
+        "SELECT sh.id, sh.order_id, o.order_number,
+                COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
                 sh.new_status, sh.changed_by_name, sh.notes, sh.changed_at
          FROM status_history sh
          JOIN orders o ON o.id = sh.order_id
-         JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN customers c ON c.id = o.customer_id
          ORDER BY sh.changed_at DESC, sh.id DESC
-         LIMIT ?'
+         LIMIT ?"
     );
     $stmt->bindValue(1, $limit, PDO::PARAM_INT);
     $stmt->execute();

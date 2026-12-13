@@ -328,6 +328,20 @@ export function CustomersPage({ token, onSuccess, onError }: CustomersPageProps)
               <span className="font-semibold text-slate-900">{deleteTarget.name}</span> (
               {deleteTarget.customer_code})? Tindakan ini tidak dapat dibatalkan.
             </p>
+            {(deleteTarget.active_order_count ?? 0) > 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+                Pelanggan ini masih memiliki{' '}
+                <span className="font-semibold">{deleteTarget.active_order_count} pesanan</span>{' '}
+                yang belum selesai (Cuci/Gosok). Selesaikan cucian terlebih dahulu sebelum menghapus
+                data pelanggan.
+              </div>
+            ) : (deleteTarget.order_count ?? 0) > 0 ? (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-800">
+                Semua <span className="font-semibold">{deleteTarget.order_count} pesanan</span>{' '}
+                pelanggan ini sudah selesai. Data pelanggan akan dihapus dari daftar, namun riwayat
+                pesanan dan laporan keuangan tetap tersimpan.
+              </div>
+            ) : null}
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -338,9 +352,9 @@ export function CustomersPage({ token, onSuccess, onError }: CustomersPageProps)
               </button>
               <button
                 type="button"
-                disabled={deleting}
+                disabled={deleting || (deleteTarget.active_order_count ?? 0) > 0}
                 onClick={handleConfirmDelete}
-                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg"
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg"
               >
                 {deleting ? 'Menghapus...' : 'Ya, Hapus'}
               </button>

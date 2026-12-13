@@ -47,8 +47,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($id <= 0 || $name === '' || $phone === '' || $address === '') {
             set_flash('error', 'Semua data pelanggan wajib diisi dengan benar.');
         } else {
+            $pdo->beginTransaction();
             $upd = $pdo->prepare('UPDATE customers SET name = ?, phone = ?, address = ? WHERE id = ?');
             $upd->execute([$name, $phone, $address, $id]);
+            $updSnap = $pdo->prepare(
+                'UPDATE orders SET customer_name_snapshot = ?, customer_phone_snapshot = ?, customer_address_snapshot = ? WHERE customer_id = ?'
+            );
+            $updSnap->execute([$name, $phone, $address, $id]);
+            $pdo->commit();
             set_flash('success', 'Data pelanggan berhasil diperbarui.');
         }
         redirect('customers.php');
@@ -57,16 +63,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete') {
         $id = (int) ($_POST['id'] ?? 0);
         if ($id > 0) {
-            $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM orders WHERE customer_id = ?');
-            $cntStmt->execute([$id]);
-            $orderCount = (int) $cntStmt->fetchColumn();
+            $pdo->beginTransaction();
+            try {
+                $custStmt = $pdo->prepare('SELECT id, customer_code, name, phone, address FROM customers WHERE id = ? LIMIT 1');
+                $custStmt->execute([$id]);
+                $customer = $custStmt->fetch();
 
-            if ($orderCount > 0) {
-                set_flash('error', "Pelanggan tidak dapat dihapus karena memiliki {$orderCount} riwayat pesanan.");
-            } else {
-                $del = $pdo->prepare('DELETE FROM customers WHERE id = ?');
-                $del->execute([$id]);
-                set_flash('success', 'Data pelanggan berhasil dihapus.');
+                if (!$customer) {
+                    $pdo->rollBack();
+                    set_flash('error', 'Data pelanggan tidak ditemukan.');
+                } else {
+                    $cntStmt = $pdo->prepare("SELECT COUNT(*) FROM orders WHERE customer_id = ? AND status != 'Selesai'");
+                    $cntStmt->execute([$id]);
+                    $activeOrderCount = (int) $cntStmt->fetchColumn();
+
+                    if ($activeOrderCount > 0) {
+                        $pdo->rollBack();
+                        set_flash('error', "Pelanggan tidak dapat dihapus karena masih memiliki {$activeOrderCount} pesanan yang belum selesai (Cuci/Gosok).");
+                    } else {
+                        $snapStmt = $pdo->prepare(
+                            'UPDATE orders
+                             SET customer_code_snapshot = ?,
+                                 customer_name_snapshot = ?,
+                                 customer_phone_snapshot = ?,
+                                 customer_address_snapshot = ?,
+                                 customer_id = NULL
+                             WHERE customer_id = ?'
+                        );
+                        $snapStmt->execute([
+                            $customer['customer_code'],
+                            $customer['name'],
+                            $customer['phone'],
+                            $customer['address'],
+                            $id,
+                        ]);
+
+                        $del = $pdo->prepare('DELETE FROM customers WHERE id = ?');
+                        $del->execute([$id]);
+                        $pdo->commit();
+                        set_flash('success', 'Data pelanggan berhasil dihapus. Riwayat pesanan selesai dan laporan tetap tersimpan.');
+                    }
+                }
+            } catch (Throwable $ex) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                set_flash('error', 'Gagal menghapus data pelanggan.');
             }
         }
         redirect('customers.php');
@@ -74,11 +116,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $search = trim((string) ($_GET['q'] ?? ''));
-$sql = 'SELECT c.id, c.customer_code, c.name, c.phone, c.address, c.created_at,
+$sql = "SELECT c.id, c.customer_code, c.name, c.phone, c.address, c.created_at,
                COUNT(o.id) AS order_count,
+               COALESCE(SUM(CASE WHEN o.status != 'Selesai' THEN 1 ELSE 0 END), 0) AS active_order_count,
                COALESCE(SUM(o.total_amount), 0) AS total_spent
         FROM customers c
-        LEFT JOIN orders o ON o.customer_id = c.id';
+        LEFT JOIN orders o ON o.customer_id = c.id";
 $params = [];
 
 if ($search !== '') {
@@ -158,14 +201,23 @@ require __DIR__ . '/includes/layout_start.php';
                           class="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg">
                     Edit
                   </button>
-                  <form method="post" class="inline" data-name="<?= e($c['name']) ?>" onsubmit="return confirm('Hapus pelanggan ' + this.dataset.name + '?');">
-                    <?= csrf_field() ?>
-                    <input type="hidden" name="action" value="delete">
-                    <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">
-                    <button type="submit" class="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg">
+                  <?php $activeCount = (int) ($c['active_order_count'] ?? 0); ?>
+                  <?php if ($activeCount > 0): ?>
+                    <button type="button" disabled
+                            title="Masih memiliki <?= $activeCount ?> pesanan dalam proses (Cuci/Gosok)"
+                            class="px-2.5 py-1.5 text-xs font-medium text-slate-400 bg-slate-100 rounded-lg cursor-not-allowed">
                       Hapus
                     </button>
-                  </form>
+                  <?php else: ?>
+                    <form method="post" class="inline" data-name="<?= e($c['name']) ?>" onsubmit="return confirm('Hapus pelanggan ' + this.dataset.name + '? Riwayat pesanan selesai dan laporan tetap tersimpan.');">
+                      <?= csrf_field() ?>
+                      <input type="hidden" name="action" value="delete">
+                      <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">
+                      <button type="submit" class="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg">
+                        Hapus
+                      </button>
+                    </form>
+                  <?php endif; ?>
                 </td>
               </tr>
             <?php endforeach; ?>

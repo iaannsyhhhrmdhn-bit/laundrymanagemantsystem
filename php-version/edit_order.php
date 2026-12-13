@@ -12,13 +12,14 @@ if ($orderId <= 0) {
 }
 
 $stmt = $pdo->prepare(
-    'SELECT o.*, c.name AS customer_name,
-            COALESCE(p.payment_method, \'Tunai\') AS payment_method,
-            COALESCE(p.payment_status, \'Lunas\') AS payment_status
+    "SELECT o.*,
+            COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+            COALESCE(p.payment_method, 'Tunai') AS payment_method,
+            COALESCE(p.payment_status, 'Lunas') AS payment_status
      FROM orders o
-     JOIN customers c ON c.id = o.customer_id
+     LEFT JOIN customers c ON c.id = o.customer_id
      LEFT JOIN payments p ON p.order_id = o.id
-     WHERE o.id = ? LIMIT 1'
+     WHERE o.id = ? LIMIT 1"
 );
 $stmt->execute([$orderId]);
 $order = $stmt->fetch();

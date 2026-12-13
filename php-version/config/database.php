@@ -68,6 +68,53 @@ function get_db(): PDO
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
         ]);
+
+        // Migrasi otomatis & aman untuk tabel orders pada database lama
+        try {
+            $cols = $pdo->query('SHOW COLUMNS FROM `orders`')->fetchAll();
+            $hasSnapshot = false;
+            $customerIdNotNull = false;
+            foreach ($cols as $col) {
+                if (($col['Field'] ?? '') === 'customer_name_snapshot') {
+                    $hasSnapshot = true;
+                }
+                if (($col['Field'] ?? '') === 'customer_id' && strtoupper((string) ($col['Null'] ?? '')) === 'NO') {
+                    $customerIdNotNull = true;
+                }
+            }
+            if (!$hasSnapshot) {
+                $pdo->exec(
+                    "ALTER TABLE `orders`
+                     ADD COLUMN `customer_code_snapshot` VARCHAR(20) NOT NULL DEFAULT '' AFTER `customer_id`,
+                     ADD COLUMN `customer_name_snapshot` VARCHAR(120) NOT NULL DEFAULT '' AFTER `customer_code_snapshot`,
+                     ADD COLUMN `customer_phone_snapshot` VARCHAR(30) NOT NULL DEFAULT '' AFTER `customer_name_snapshot`,
+                     ADD COLUMN `customer_address_snapshot` TEXT NULL AFTER `customer_phone_snapshot`"
+                );
+                $pdo->exec(
+                    "UPDATE `orders` o
+                     LEFT JOIN `customers` c ON c.id = o.customer_id
+                     SET o.customer_code_snapshot = COALESCE(c.customer_code, ''),
+                         o.customer_name_snapshot = COALESCE(c.name, ''),
+                         o.customer_phone_snapshot = COALESCE(c.phone, ''),
+                         o.customer_address_snapshot = COALESCE(c.address, '')"
+                );
+            }
+            if ($customerIdNotNull) {
+                try {
+                    $pdo->exec('ALTER TABLE `orders` DROP FOREIGN KEY `fk_orders_customer`');
+                } catch (Throwable $ignored) {
+                }
+                $pdo->exec('ALTER TABLE `orders` MODIFY `customer_id` INT UNSIGNED NULL');
+                $pdo->exec(
+                    'ALTER TABLE `orders`
+                     ADD CONSTRAINT `fk_orders_customer`
+                     FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`)
+                     ON DELETE SET NULL ON UPDATE CASCADE'
+                );
+            }
+        } catch (Throwable $ignored) {
+            // Abaikan jika skema belum di-import
+        }
     } catch (PDOException $e) {
         http_response_code(500);
         echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Koneksi Database Gagal</title>';

@@ -41,16 +41,19 @@ if ($type === 'operational') {
     ]);
 
     $stmt = $pdo->prepare(
-        'SELECT o.order_number, c.name AS customer_name, c.phone, o.entry_date,
+        "SELECT o.order_number,
+                COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+                COALESCE(c.phone, NULLIF(o.customer_phone_snapshot, ''), '-') AS phone,
+                o.entry_date,
                 o.estimated_finish_date, s.name AS service_name, o.weight_kg,
                 o.price_per_kg, o.total_amount,
-                COALESCE(p.payment_status, \'Belum Lunas\') AS payment_status, o.status
+                COALESCE(p.payment_status, 'Belum Lunas') AS payment_status, o.status
          FROM orders o
-         JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN customers c ON c.id = o.customer_id
          JOIN services s ON s.id = o.service_id
          LEFT JOIN payments p ON p.order_id = o.id
          WHERE DATE(o.entry_date) BETWEEN ? AND ?
-         ORDER BY o.entry_date DESC, o.id DESC'
+         ORDER BY o.entry_date DESC, o.id DESC"
     );
     $stmt->execute([$range['start'], $range['end']]);
 
@@ -71,14 +74,16 @@ if ($type === 'operational') {
     }
 } else {
     $incStmt = $pdo->prepare(
-        'SELECT o.order_number, o.entry_date, c.name AS customer_name, s.name AS service_name,
+        "SELECT o.order_number, o.entry_date,
+                COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
+                s.name AS service_name,
                 p.payment_method, p.payment_status, p.amount
          FROM payments p
          JOIN orders o ON o.id = p.order_id
-         JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN customers c ON c.id = o.customer_id
          JOIN services s ON s.id = o.service_id
          WHERE DATE(o.entry_date) BETWEEN ? AND ?
-         ORDER BY o.entry_date DESC, o.id DESC'
+         ORDER BY o.entry_date DESC, o.id DESC"
     );
     $incStmt->execute([$range['start'], $range['end']]);
     $incomes = $incStmt->fetchAll();

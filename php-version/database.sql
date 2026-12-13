@@ -67,7 +67,11 @@ CREATE TABLE `services` (
 CREATE TABLE `orders` (
   `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
   `order_number` VARCHAR(30) NOT NULL,
-  `customer_id` INT UNSIGNED NOT NULL,
+  `customer_id` INT UNSIGNED NULL,
+  `customer_code_snapshot` VARCHAR(20) NOT NULL DEFAULT '',
+  `customer_name_snapshot` VARCHAR(120) NOT NULL DEFAULT '',
+  `customer_phone_snapshot` VARCHAR(30) NOT NULL DEFAULT '',
+  `customer_address_snapshot` TEXT NULL,
   `service_id` INT UNSIGNED NOT NULL,
   `created_by` INT UNSIGNED NULL,
   `entry_date` DATETIME NOT NULL,
@@ -84,7 +88,7 @@ CREATE TABLE `orders` (
   KEY `idx_orders_entry_date` (`entry_date`),
   KEY `idx_orders_status` (`status`),
   KEY `idx_orders_customer` (`customer_id`),
-  CONSTRAINT `fk_orders_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT `fk_orders_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
   CONSTRAINT `fk_orders_service` FOREIGN KEY (`service_id`) REFERENCES `services` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT `fk_orders_user` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -179,6 +183,13 @@ INSERT INTO `orders` (`id`, `order_number`, `customer_id`, `service_id`, `create
 (16, CONCAT('LND-', DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 18 DAY), '%Y%m%d'), '-001'), 8, 5, NULL, CONCAT(DATE_SUB(CURDATE(), INTERVAL 18 DAY), ' 14:00:00'), DATE_ADD(CONCAT(DATE_SUB(CURDATE(), INTERVAL 18 DAY), ' 14:00:00'), INTERVAL 48 HOUR), 6.00, 15000, 90000, 'Selesai', '', CONCAT(DATE_SUB(CURDATE(), INTERVAL 18 DAY), ' 14:00:00'), CONCAT(DATE_SUB(CURDATE(), INTERVAL 17 DAY), ' 12:00:00')),
 (17, CONCAT('LND-', DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 35 DAY), '%Y%m%d'), '-001'), 2, 1, NULL, CONCAT(DATE_SUB(CURDATE(), INTERVAL 35 DAY), ' 10:00:00'), DATE_ADD(CONCAT(DATE_SUB(CURDATE(), INTERVAL 35 DAY), ' 10:00:00'), INTERVAL 48 HOUR), 12.00, 7000, 84000, 'Selesai', 'Paket keluarga bulan lalu', CONCAT(DATE_SUB(CURDATE(), INTERVAL 35 DAY), ' 10:00:00'), CONCAT(DATE_SUB(CURDATE(), INTERVAL 34 DAY), ' 15:00:00')),
 (18, CONCAT('LND-', DATE_FORMAT(DATE_SUB(CURDATE(), INTERVAL 65 DAY), '%Y%m%d'), '-001'), 4, 2, NULL, CONCAT(DATE_SUB(CURDATE(), INTERVAL 65 DAY), ' 11:00:00'), DATE_ADD(CONCAT(DATE_SUB(CURDATE(), INTERVAL 65 DAY), ' 11:00:00'), INTERVAL 24 HOUR), 8.00, 12000, 96000, 'Selesai', '', CONCAT(DATE_SUB(CURDATE(), INTERVAL 65 DAY), ' 11:00:00'), CONCAT(DATE_SUB(CURDATE(), INTERVAL 64 DAY), ' 15:00:00'));
+
+UPDATE `orders` o
+JOIN `customers` c ON c.id = o.customer_id
+SET o.customer_code_snapshot = c.customer_code,
+    o.customer_name_snapshot = c.name,
+    o.customer_phone_snapshot = c.phone,
+    o.customer_address_snapshot = c.address;
 
 INSERT INTO `payments` (`order_id`, `amount`, `payment_method`, `payment_status`, `paid_at`, `recorded_by`) VALUES
 (1,  38500, 'QRIS',          'Lunas',       CONCAT(CURDATE(), ' 08:15:00'), NULL),
