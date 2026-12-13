@@ -452,7 +452,14 @@ export default function App() {
           )}
 
           {activePage === 'customers' && user.role === 'kepala_toko' && (
-            <CustomersPage token={token} onSuccess={showSuccess} onError={showError} />
+            <CustomersPage
+              token={token}
+              onSuccess={(msg) => {
+                showSuccess(msg);
+                setRefreshTick((t) => t + 1);
+              }}
+              onError={showError}
+            />
           )}
 
           {activePage === 'create-order' && user.role === 'kepala_toko' && (

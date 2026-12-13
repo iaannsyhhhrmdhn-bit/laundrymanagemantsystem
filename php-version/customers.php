@@ -81,27 +81,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $pdo->rollBack();
                         set_flash('error', "Pelanggan tidak dapat dihapus karena masih memiliki {$activeOrderCount} pesanan yang belum selesai (Cuci/Gosok).");
                     } else {
-                        $snapStmt = $pdo->prepare(
-                            'UPDATE orders
-                             SET customer_code_snapshot = ?,
-                                 customer_name_snapshot = ?,
-                                 customer_phone_snapshot = ?,
-                                 customer_address_snapshot = ?,
-                                 customer_id = NULL
-                             WHERE customer_id = ?'
-                        );
-                        $snapStmt->execute([
-                            $customer['customer_code'],
-                            $customer['name'],
-                            $customer['phone'],
-                            $customer['address'],
-                            $id,
-                        ]);
+                        $ordCntStmt = $pdo->prepare('SELECT COUNT(*) FROM orders WHERE customer_id = ?');
+                        $ordCntStmt->execute([$id]);
+                        $deletedOrderCount = (int) $ordCntStmt->fetchColumn();
+
+                        $pdo->prepare('DELETE FROM status_history WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ?)')->execute([$id]);
+                        $pdo->prepare('DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ?)')->execute([$id]);
+                        $pdo->prepare('DELETE FROM orders WHERE customer_id = ?')->execute([$id]);
 
                         $del = $pdo->prepare('DELETE FROM customers WHERE id = ?');
                         $del->execute([$id]);
                         $pdo->commit();
-                        set_flash('success', 'Data pelanggan berhasil dihapus. Riwayat pesanan selesai dan laporan tetap tersimpan.');
+                        set_flash(
+                            'success',
+                            $deletedOrderCount > 0
+                                ? "Data pelanggan berhasil dihapus beserta {$deletedOrderCount} riwayat pesanan dan data laporan keuangannya."
+                                : 'Data pelanggan berhasil dihapus.'
+                        );
                     }
                 }
             } catch (Throwable $ex) {
@@ -209,7 +205,7 @@ require __DIR__ . '/includes/layout_start.php';
                       Hapus
                     </button>
                   <?php else: ?>
-                    <form method="post" class="inline" data-name="<?= e($c['name']) ?>" onsubmit="return confirm('Hapus pelanggan ' + this.dataset.name + '? Riwayat pesanan selesai dan laporan tetap tersimpan.');">
+                    <form method="post" class="inline" data-name="<?= e($c['name']) ?>" onsubmit="return confirm('Hapus pelanggan ' + this.dataset.name + '? Semua riwayat pesanan pelanggan ini akan ikut terhapus dan memperbarui setiap Laporan Keuangan.');">
                       <?= csrf_field() ?>
                       <input type="hidden" name="action" value="delete">
                       <input type="hidden" name="id" value="<?= (int) $c['id'] ?>">

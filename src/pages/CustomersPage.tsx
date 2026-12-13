@@ -336,10 +336,11 @@ export function CustomersPage({ token, onSuccess, onError }: CustomersPageProps)
                 data pelanggan.
               </div>
             ) : (deleteTarget.order_count ?? 0) > 0 ? (
-              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-800">
-                Semua <span className="font-semibold">{deleteTarget.order_count} pesanan</span>{' '}
-                pelanggan ini sudah selesai. Data pelanggan akan dihapus dari daftar, namun riwayat
-                pesanan dan laporan keuangan tetap tersimpan.
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+                Semua <span className="font-semibold">{deleteTarget.order_count} riwayat pesanan</span>{' '}
+                pelanggan ini (senilai{' '}
+                <span className="font-semibold">{formatRupiah(deleteTarget.total_spent ?? 0)}</span>)
+                akan ikut terhapus permanen dan langsung memperbarui setiap Laporan Keuangan.
               </div>
             ) : null}
             <div className="flex justify-end gap-2 pt-1">

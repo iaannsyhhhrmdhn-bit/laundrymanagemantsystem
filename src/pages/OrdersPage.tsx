@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Edit2, Eye, Plus, RotateCcw, Search } from 'lucide-react';
+import { Calendar, Edit2, Eye, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { OrderEditModal } from '../components/OrderEditModal';
 import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
 import { apiFetch } from '../services/api';
@@ -35,6 +35,8 @@ export function OrdersPage({
   const [dateTo, setDateTo] = useState('');
 
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Order | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
 
   const isKepalaToko = user.role === 'kepala_toko';
@@ -84,6 +86,25 @@ export function OrdersPage({
       onError(err instanceof Error ? err.message : 'Gagal memperbarui status.');
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await apiFetch<{ message: string }>(
+        `/api/orders/${deleteTarget.id}`,
+        token,
+        { method: 'DELETE' }
+      );
+      setOrders((prev) => prev.filter((o) => o.id !== deleteTarget.id));
+      setDeleteTarget(null);
+      onSuccess(res.message);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Gagal menghapus pesanan.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -279,15 +300,26 @@ export function OrdersPage({
                           <span>Detail</span>
                         </button>
                         {isKepalaToko && (
-                          <button
-                            type="button"
-                            onClick={() => setEditingOrder(order)}
-                            className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition-colors"
-                            title="Edit informasi pesanan"
-                            aria-label={`Edit pesanan ${order.order_number}`}
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditingOrder(order)}
+                              className="p-1.5 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition-colors"
+                              title="Edit informasi pesanan"
+                              aria-label={`Edit pesanan ${order.order_number}`}
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(order)}
+                              className="p-1.5 text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                              title="Hapus pesanan"
+                              aria-label={`Hapus pesanan ${order.order_number}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -312,6 +344,48 @@ export function OrdersPage({
           }}
           onError={onError}
         />
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl shadow-xl max-w-sm w-full p-6 space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Hapus Pesanan?</h2>
+            <p className="text-sm text-slate-600">
+              Anda yakin ingin menghapus pesanan{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                {deleteTarget.order_number}
+              </span>{' '}
+              milik <span className="font-semibold text-slate-900">{deleteTarget.customer_name}</span>
+              ? Tindakan ini tidak dapat dibatalkan.
+            </p>
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+              Riwayat status dan nominal pembayaran sebesar{' '}
+              <span className="font-semibold">{formatRupiah(deleteTarget.total_amount)}</span> akan
+              ikut terhapus dan memperbarui Laporan Keuangan secara otomatis.
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg"
+              >
+                {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

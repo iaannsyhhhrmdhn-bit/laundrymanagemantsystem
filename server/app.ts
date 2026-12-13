@@ -728,18 +728,21 @@ app.delete('/api/customers/:id', requireAuth, requireRole('kepala_toko'), (req, 
       };
     }
 
-    db.prepare(
-      `UPDATE orders
-       SET customer_code_snapshot = ?,
-           customer_name_snapshot = ?,
-           customer_phone_snapshot = ?,
-           customer_address_snapshot = ?,
-           customer_id = NULL
-       WHERE customer_id = ?`
-    ).run(customer.customer_code, customer.name, customer.phone, customer.address, id);
+    const orderCountRow = db
+      .prepare(`SELECT COUNT(*) as count FROM orders WHERE customer_id = ?`)
+      .get(id) as { count: number };
+    const deletedOrderCount = Number(orderCountRow.count);
 
+    db.prepare(
+      `DELETE FROM status_history WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ?)`
+    ).run(id);
+    db.prepare(
+      `DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE customer_id = ?)`
+    ).run(id);
+    db.prepare(`DELETE FROM orders WHERE customer_id = ?`).run(id);
     db.prepare(`DELETE FROM customers WHERE id = ?`).run(id);
-    return { status: 200 as const };
+
+    return { status: 200 as const, deletedOrderCount };
   })();
 
   if (result.status !== 200) {
@@ -747,7 +750,12 @@ app.delete('/api/customers/:id', requireAuth, requireRole('kepala_toko'), (req, 
     return;
   }
 
-  res.json({ message: 'Data pelanggan berhasil dihapus. Riwayat pesanan selesai dan laporan tetap tersimpan.' });
+  res.json({
+    message:
+      result.deletedOrderCount > 0
+        ? `Data pelanggan berhasil dihapus beserta ${result.deletedOrderCount} riwayat pesanan dan data laporan keuangannya.`
+        : 'Data pelanggan berhasil dihapus.',
+  });
 });
 
 // Orders routes
@@ -1178,6 +1186,39 @@ app.put('/api/orders/:id', requireAuth, requireRole('kepala_toko'), (req, res) =
     .get(id);
 
   res.json({ order: updated, message: 'Informasi pesanan berhasil diperbarui.' });
+});
+
+app.delete('/api/orders/:id', requireAuth, requireRole('kepala_toko'), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID pesanan tidak valid.' });
+    return;
+  }
+
+  const result = db.transaction(() => {
+    const existing = db
+      .prepare(`SELECT id, order_number FROM orders WHERE id = ?`)
+      .get(id) as { id: number; order_number: string } | undefined;
+
+    if (!existing) {
+      return { status: 404 as const, error: 'Pesanan tidak ditemukan.' };
+    }
+
+    db.prepare(`DELETE FROM status_history WHERE order_id = ?`).run(id);
+    db.prepare(`DELETE FROM payments WHERE order_id = ?`).run(id);
+    db.prepare(`DELETE FROM orders WHERE id = ?`).run(id);
+
+    return { status: 200 as const, orderNumber: existing.order_number };
+  })();
+
+  if (result.status !== 200) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+
+  res.json({
+    message: `Pesanan ${result.orderNumber} beserta riwayat dan data keuangannya berhasil dihapus.`,
+  });
 });
 
 app.patch('/api/orders/:id/status', requireAuth, (req: AuthenticatedRequest, res) => {

@@ -54,6 +54,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'quick
     redirect('orders.php' . ($backQuery !== '' ? '?' . $backQuery : ''));
 }
 
+// Proses hapus pesanan (khusus Kepala Toko)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_order') {
+    if (!verify_csrf()) {
+        set_flash('error', 'Token keamanan tidak valid.');
+        redirect('orders.php');
+    }
+    if (!$isKepala) {
+        set_flash('error', 'Akses ditolak. Hanya Kepala Toko yang dapat menghapus pesanan.');
+        redirect('orders.php');
+    }
+
+    $orderId = (int) ($_POST['order_id'] ?? 0);
+    if ($orderId > 0) {
+        $stmtFind = $pdo->prepare('SELECT id, order_number FROM orders WHERE id = ? LIMIT 1');
+        $stmtFind->execute([$orderId]);
+        $existing = $stmtFind->fetch();
+
+        if (!$existing) {
+            set_flash('error', 'Pesanan tidak ditemukan.');
+        } else {
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare('DELETE FROM status_history WHERE order_id = ?')->execute([$orderId]);
+                $pdo->prepare('DELETE FROM payments WHERE order_id = ?')->execute([$orderId]);
+                $pdo->prepare('DELETE FROM orders WHERE id = ?')->execute([$orderId]);
+                $pdo->commit();
+                set_flash('success', "Pesanan {$existing['order_number']} beserta riwayat dan data keuangannya berhasil dihapus.");
+            } catch (Throwable $ex) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                set_flash('error', 'Gagal menghapus pesanan.');
+            }
+        }
+    }
+
+    $backQuery = http_build_query(array_filter([
+        'q'         => $_POST['return_q'] ?? '',
+        'status'    => $_POST['return_status'] ?? '',
+        'date_from' => $_POST['return_date_from'] ?? '',
+        'date_to'   => $_POST['return_date_to'] ?? '',
+    ], fn($v) => $v !== ''));
+    redirect('orders.php' . ($backQuery !== '' ? '?' . $backQuery : ''));
+}
+
 // Filter query
 $q = trim((string) ($_GET['q'] ?? ''));
 $statusFilter = (string) ($_GET['status'] ?? '');
@@ -226,6 +271,18 @@ require __DIR__ . '/includes/layout_start.php';
                   <a href="order_detail.php?id=<?= (int) $o['id'] ?>" class="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg inline-block">Detail</a>
                   <?php if ($isKepala): ?>
                     <a href="edit_order.php?id=<?= (int) $o['id'] ?>" class="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-block">Edit</a>
+                    <form method="post" class="inline" data-order="<?= e($o['order_number']) ?>" onsubmit="return confirm('Hapus pesanan ' + this.dataset.order + '? Riwayat dan nominal pembayarannya akan ikut dihapus dari Laporan Keuangan.');">
+                      <?= csrf_field() ?>
+                      <input type="hidden" name="action" value="delete_order">
+                      <input type="hidden" name="order_id" value="<?= (int) $o['id'] ?>">
+                      <input type="hidden" name="return_q" value="<?= e($q) ?>">
+                      <input type="hidden" name="return_status" value="<?= e($statusFilter) ?>">
+                      <input type="hidden" name="return_date_from" value="<?= e($dateFrom) ?>">
+                      <input type="hidden" name="return_date_to" value="<?= e($dateTo) ?>">
+                      <button type="submit" class="px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg">
+                        Hapus
+                      </button>
+                    </form>
                   <?php endif; ?>
                 </td>
               </tr>
