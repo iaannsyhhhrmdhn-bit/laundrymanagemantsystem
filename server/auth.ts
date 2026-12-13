@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import type { NextFunction, Request, Response } from 'express';
 import {
   getClaimedAdminPasswordHash,
@@ -120,6 +121,88 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
       return null;
     }
     return decoded;
+  } catch {
+    return null;
+  }
+}
+
+const SYNC_EPOCH = 'v2';
+const MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024;
+
+export interface SignedDbSnapshot {
+  rev: number;
+  payload: string;
+  sig: string;
+}
+
+function getSyncSigningKey(): Buffer {
+  const baseSecret = getSessionSecret();
+  const baseBuf = typeof baseSecret === 'string' ? Buffer.from(baseSecret, 'utf8') : baseSecret;
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      baseBuf,
+      Buffer.from('laundry-sync-salt', 'utf8'),
+      Buffer.from('laundry-db-sync-v2', 'utf8'),
+      32
+    )
+  );
+}
+
+export function canSyncAcrossInstances(): boolean {
+  return isEphemeralStorage() && hasStableEnvSecret();
+}
+
+export function signDbSnapshot(rev: number, rawBytes: Uint8Array): SignedDbSnapshot {
+  const compressed = zlib.gzipSync(Buffer.from(rawBytes), { level: 6 });
+  const payload = base64UrlEncode(compressed);
+  const sig = base64UrlEncode(
+    crypto
+      .createHmac('sha256', getSyncSigningKey())
+      .update(`${SYNC_EPOCH}.${rev}.${payload}`)
+      .digest()
+  );
+  return { rev, payload, sig };
+}
+
+export function verifyAndDecodeDbSnapshot(snapshot: unknown): {
+  rev: number;
+  bytes: Uint8Array;
+} | null {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const candidate = snapshot as Partial<SignedDbSnapshot>;
+  const rev = Number(candidate.rev);
+  if (
+    !Number.isInteger(rev) ||
+    rev <= 0 ||
+    typeof candidate.payload !== 'string' ||
+    !candidate.payload ||
+    typeof candidate.sig !== 'string' ||
+    !candidate.sig
+  ) {
+    return null;
+  }
+
+  const expectedSig = base64UrlEncode(
+    crypto
+      .createHmac('sha256', getSyncSigningKey())
+      .update(`${SYNC_EPOCH}.${rev}.${candidate.payload}`)
+      .digest()
+  );
+
+  const sigBuf = Buffer.from(candidate.sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const padded =
+      candidate.payload.replace(/-/g, '+').replace(/_/g, '/') +
+      '==='.slice((candidate.payload.length + 3) % 4);
+    const compressed = Buffer.from(padded, 'base64');
+    const uncompressed = zlib.gunzipSync(compressed, { maxOutputLength: MAX_SNAPSHOT_BYTES });
+    return { rev, bytes: new Uint8Array(uncompressed) };
   } catch {
     return null;
   }

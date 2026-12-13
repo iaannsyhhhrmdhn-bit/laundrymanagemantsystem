@@ -112,6 +112,90 @@ function get_db(): PDO
                      ON DELETE SET NULL ON UPDATE CASCADE'
                 );
             }
+
+            // Pulihkan pelanggan jika ada pesanan aktif yang kehilangan tautan pelanggan
+            $orphanOrders = $pdo->query(
+                "SELECT id, customer_code_snapshot, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot
+                 FROM `orders`
+                 WHERE `customer_id` IS NULL
+                   AND `status` <> 'Selesai'
+                   AND TRIM(COALESCE(`customer_name_snapshot`, '')) <> ''"
+            )->fetchAll();
+
+            if (!empty($orphanOrders)) {
+                $pdo->beginTransaction();
+                try {
+                    $findCustStmt = $pdo->prepare('SELECT id FROM `customers` WHERE `customer_code` = ? OR (`name` = ? AND `phone` = ?) LIMIT 1');
+                    $maxId = (int) $pdo->query('SELECT COALESCE(MAX(id), 0) FROM `customers`')->fetchColumn();
+                    $insCustStmt = $pdo->prepare('INSERT INTO `customers` (customer_code, name, phone, address) VALUES (?, ?, ?, ?)');
+                    $updOrdCustStmt = $pdo->prepare('UPDATE `orders` SET customer_id = ?, customer_code_snapshot = ? WHERE id = ?');
+
+                    foreach ($orphanOrders as $ord) {
+                        $snapName = trim((string) $ord['customer_name_snapshot']);
+                        $snapPhone = trim((string) ($ord['customer_phone_snapshot'] ?? ''));
+                        $snapCode = trim((string) ($ord['customer_code_snapshot'] ?? ''));
+                        $snapAddr = trim((string) ($ord['customer_address_snapshot'] ?? ''));
+
+                        $findCustStmt->execute([$snapCode, $snapName, $snapPhone]);
+                        $existingId = $findCustStmt->fetchColumn();
+                        if ($existingId !== false) {
+                            $custId = (int) $existingId;
+                        } else {
+                            $maxId++;
+                            $code = $snapCode !== '' ? $snapCode : ('PLG-' . str_pad((string) $maxId, 3, '0', STR_PAD_LEFT));
+                            $insCustStmt->execute([$code, $snapName, $snapPhone, $snapAddr]);
+                            $custId = (int) $pdo->lastInsertId();
+                            $snapCode = $code;
+                        }
+                        $updOrdCustStmt->execute([$custId, $snapCode, (int) $ord['id']]);
+                    }
+                    $pdo->commit();
+                } catch (Throwable $ignored) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                }
+            }
+
+            // Sinkronisasi tarif layanan lama agar laporan pendapatan vs pengeluaran tidak defisit
+            $regPrice = $pdo->query("SELECT `price_per_kg` FROM `services` WHERE `name` = 'Cuci Komplit Reguler' LIMIT 1")->fetchColumn();
+            if ($regPrice !== false && (int) $regPrice === 7000) {
+                $priceUpgrades = [
+                    'Cuci Komplit Reguler' => [7000, 25000],
+                    'Cuci Komplit Ekspres' => [12000, 38000],
+                    'Cuci Kering Lipat'    => [5500, 18000],
+                    'Setrika Saja'         => [5000, 16000],
+                    'Bedcover & Selimut'   => [15000, 50000],
+                ];
+                $pdo->beginTransaction();
+                try {
+                    $updSvc = $pdo->prepare('UPDATE `services` SET `price_per_kg` = ? WHERE `name` = ? AND `price_per_kg` = ?');
+                    $updOrd = $pdo->prepare(
+                        'UPDATE `orders` o
+                         JOIN `services` s ON s.id = o.service_id
+                         SET o.price_per_kg = ?, o.total_amount = ROUND(o.weight_kg * ?)
+                         WHERE s.name = ? AND o.price_per_kg = ?'
+                    );
+                    $updPay = $pdo->prepare(
+                        'UPDATE `payments` p
+                         JOIN `orders` o ON o.id = p.order_id
+                         JOIN `services` s ON s.id = o.service_id
+                         SET p.amount = o.total_amount
+                         WHERE s.name = ? AND o.price_per_kg = ?'
+                    );
+
+                    foreach ($priceUpgrades as $svcName => [$oldPrice, $newPrice]) {
+                        $updSvc->execute([$newPrice, $svcName, $oldPrice]);
+                        $updOrd->execute([$newPrice, $newPrice, $svcName, $oldPrice]);
+                        $updPay->execute([$svcName, $newPrice]);
+                    }
+                    $pdo->commit();
+                } catch (Throwable $ignored) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                }
+            }
         } catch (Throwable $ignored) {
             // Abaikan jika skema belum di-import
         }

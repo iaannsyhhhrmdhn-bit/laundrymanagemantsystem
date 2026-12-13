@@ -93,8 +93,17 @@ function normalizeSqlParams(params: unknown[]): unknown[] {
   });
 }
 
-function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase {
+function createSqlJsAdapter(
+  rawDb: SqlJsDatabase,
+  dbPath: string
+): {
+  adapter: SyncDatabase;
+  getRawDb: () => SqlJsDatabase;
+  setRawDb: (nextDb: SqlJsDatabase) => void;
+  persistNow: () => void;
+} {
   let txDepth = 0;
+  let currentRawDb = rawDb;
 
   const persistToDisk = () => {
     if (txDepth > 0) return;
@@ -103,18 +112,18 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      const data = rawDb.export();
+      const data = currentRawDb.export();
       fs.writeFileSync(dbPath, Buffer.from(data));
     } catch {
       // Ignore write failures on strictly read-only environments; keep in-memory state active
     }
   };
 
-  return {
+  const adapter: SyncDatabase = {
     prepare(sql: string): SyncStatement {
       return {
         get(...params: unknown[]): unknown {
-          const stmt = rawDb.prepare(sql);
+          const stmt = currentRawDb.prepare(sql);
           try {
             const bound = normalizeSqlParams(params);
             if (bound.length > 0) {
@@ -129,7 +138,7 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
           }
         },
         all(...params: unknown[]): unknown[] {
-          const stmt = rawDb.prepare(sql);
+          const stmt = currentRawDb.prepare(sql);
           try {
             const bound = normalizeSqlParams(params);
             if (bound.length > 0) {
@@ -145,7 +154,7 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
           }
         },
         run(...params: unknown[]): RunResult {
-          const stmt = rawDb.prepare(sql);
+          const stmt = currentRawDb.prepare(sql);
           try {
             const bound = normalizeSqlParams(params);
             if (bound.length > 0) {
@@ -156,8 +165,8 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
           } finally {
             stmt.free();
           }
-          const changes = rawDb.getRowsModified();
-          const idRes = rawDb.exec('SELECT last_insert_rowid() AS id');
+          const changes = currentRawDb.getRowsModified();
+          const idRes = currentRawDb.exec('SELECT last_insert_rowid() AS id');
           const lastInsertRowid =
             idRes.length > 0 && idRes[0].values.length > 0
               ? Number(idRes[0].values[0][0])
@@ -168,7 +177,7 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
       };
     },
     exec(sql: string): void {
-      rawDb.exec(sql);
+      currentRawDb.exec(sql);
       persistToDisk();
     },
     pragma(pragmaSql: string): void {
@@ -177,20 +186,20 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
         // WAL mode is not needed for in-memory/exported sql.js databases
         return;
       }
-      rawDb.exec(`PRAGMA ${trimmed};`);
+      currentRawDb.exec(`PRAGMA ${trimmed};`);
     },
     transaction<T>(fn: () => T): () => T {
       return () => {
         const isOuter = txDepth === 0;
         if (isOuter) {
-          rawDb.exec('BEGIN IMMEDIATE;');
+          currentRawDb.exec('BEGIN IMMEDIATE;');
         }
         txDepth += 1;
         try {
           const result = fn();
           txDepth -= 1;
           if (isOuter) {
-            rawDb.exec('COMMIT;');
+            currentRawDb.exec('COMMIT;');
             persistToDisk();
           }
           return result;
@@ -198,7 +207,7 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
           txDepth -= 1;
           if (isOuter) {
             try {
-              rawDb.exec('ROLLBACK;');
+              currentRawDb.exec('ROLLBACK;');
             } catch {
               // Ignore rollback error if transaction already aborted
             }
@@ -208,12 +217,29 @@ function createSqlJsAdapter(rawDb: SqlJsDatabase, dbPath: string): SyncDatabase 
       };
     },
   };
+
+  return {
+    adapter,
+    getRawDb: () => currentRawDb,
+    setRawDb: (nextDb: SqlJsDatabase) => {
+      currentRawDb = nextDb;
+      txDepth = 0;
+      persistToDisk();
+    },
+    persistNow: persistToDisk,
+  };
 }
 
 let activeDb: SyncDatabase | null = null;
 let initPromise: Promise<void> | null = null;
 let schemaInitialized = false;
 let activeDriver: 'better-sqlite3' | 'sql.js' = 'sql.js';
+let sqlJsHandle: {
+  SQL: SqlJsModule;
+  getRawDb: () => SqlJsDatabase;
+  setRawDb: (nextDb: SqlJsDatabase) => void;
+  persistNow: () => void;
+} | null = null;
 
 export function getActiveDbDriver(): 'better-sqlite3' | 'sql.js' {
   return activeDriver;
@@ -225,6 +251,50 @@ export function isEphemeralStorage(): boolean {
 
 export function isDatabaseReady(): boolean {
   return Boolean(activeDb && schemaInitialized);
+}
+
+export function getDbRevision(): number {
+  if (!activeDb || !schemaInitialized) return 0;
+  try {
+    const row = activeDb.prepare('PRAGMA user_version').get() as
+      | { user_version?: number }
+      | undefined;
+    return Number(row?.user_version ?? 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function bumpDbRevision(): number {
+  if (!activeDb || !schemaInitialized) return 0;
+  const next = getDbRevision() + 1;
+  activeDb.pragma(`user_version = ${next}`);
+  sqlJsHandle?.persistNow();
+  return next;
+}
+
+export function exportSqlJsDatabaseBytes(): Uint8Array | null {
+  if (!sqlJsHandle || activeDriver !== 'sql.js') return null;
+  return sqlJsHandle.getRawDb().export();
+}
+
+export function restoreSqlJsDatabaseBytes(bytes: Uint8Array): number {
+  if (!sqlJsHandle || activeDriver !== 'sql.js') {
+    throw new Error('Restore snapshot hanya didukung pada mode sql.js serverless.');
+  }
+  const candidate = new sqlJsHandle.SQL.Database(bytes);
+  try {
+    // Validate SQLite integrity before swapping active handle
+    candidate.exec('SELECT count(*) FROM sqlite_master;');
+    candidate.exec('SELECT count(*) FROM customers;');
+    candidate.exec('SELECT count(*) FROM orders;');
+    candidate.exec('PRAGMA foreign_keys = ON;');
+  } catch (err) {
+    throw new Error('Data sinkronisasi database tidak valid.');
+  }
+  sqlJsHandle.setRawDb(candidate);
+  schemaInitialized = true;
+  return getDbRevision();
 }
 
 export function getClaimedAdminPasswordHash(): string | null {
@@ -332,9 +402,15 @@ export async function ensureDatabaseReady(): Promise<void> {
         existingBytes && existingBytes.length > 0
           ? new SQL.Database(existingBytes)
           : new SQL.Database();
-      const adapter = createSqlJsAdapter(rawDb, dbPath);
-      adapter.pragma('foreign_keys = ON');
-      activeDb = adapter;
+      const adapterController = createSqlJsAdapter(rawDb, dbPath);
+      adapterController.adapter.pragma('foreign_keys = ON');
+      sqlJsHandle = {
+        SQL,
+        getRawDb: adapterController.getRawDb,
+        setRawDb: adapterController.setRawDb,
+        persistNow: adapterController.persistNow,
+      };
+      activeDb = adapterController.adapter;
       activeDriver = 'sql.js';
     }
 
@@ -602,6 +678,108 @@ export function initializeDatabase(): void {
   const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
   if (Number(userCount.count) === 0) {
     seedInitialData();
+  } else {
+    // Pastikan pelanggan dari pesanan yang masih berjalan (Cuci/Gosok) selalu ada di tabel customers
+    const orphanActiveOrders = db
+      .prepare(
+        `SELECT DISTINCT customer_code_snapshot, customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot
+         FROM orders
+         WHERE customer_id IS NULL AND status != 'Selesai' AND trim(customer_name_snapshot) != ''`
+      )
+      .all() as Array<{
+      customer_code_snapshot: string;
+      customer_name_snapshot: string;
+      customer_phone_snapshot: string;
+      customer_address_snapshot: string;
+    }>;
+
+    if (orphanActiveOrders.length > 0) {
+      db.transaction(() => {
+        for (const o of orphanActiveOrders) {
+          const cleanPhone = (o.customer_phone_snapshot || '-').trim();
+          const normalizedPhone = cleanPhone.replace(/[-\s]/g, '');
+          let custId: number | null = null;
+          if (normalizedPhone) {
+            const existing = db
+              .prepare(
+                `SELECT id FROM customers WHERE replace(replace(phone, '-', ''), ' ', '') = ? LIMIT 1`
+              )
+              .get(normalizedPhone) as { id: number } | undefined;
+            if (existing) {
+              custId = Number(existing.id);
+            }
+          }
+          if (!custId) {
+            const lastCodeRow = db
+              .prepare(`SELECT customer_code FROM customers ORDER BY id DESC LIMIT 1`)
+              .get() as { customer_code: string } | undefined;
+            const match = lastCodeRow?.customer_code.match(/PLG-(\d+)/);
+            const nextCode =
+              o.customer_code_snapshot &&
+              !db
+                .prepare(`SELECT id FROM customers WHERE customer_code = ?`)
+                .get(o.customer_code_snapshot)
+                ? o.customer_code_snapshot
+                : `PLG-${String(match ? parseInt(match[1], 10) + 1 : 1).padStart(3, '0')}`;
+            const ins = db
+              .prepare(
+                `INSERT INTO customers (customer_code, name, phone, address, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`
+              )
+              .run(
+                nextCode,
+                o.customer_name_snapshot.trim(),
+                cleanPhone,
+                (o.customer_address_snapshot || '-').trim()
+              );
+            custId = Number(ins.lastInsertRowid);
+          }
+          db.prepare(
+            `UPDATE orders SET customer_id = ? WHERE customer_id IS NULL AND customer_name_snapshot = ? AND customer_phone_snapshot = ?`
+          ).run(custId, o.customer_name_snapshot, o.customer_phone_snapshot);
+        }
+      })();
+    }
+
+    // Sinkronkan tarif layanan lama ke tarif standar baru agar pendapatan & laporan keuangan selaras dan positif
+    const legacyPriceMap: Array<{ name: string; oldPrice: number; newPrice: number }> = [
+      { name: 'Cuci Komplit Reguler', oldPrice: 7000, newPrice: 25000 },
+      { name: 'Cuci Komplit Ekspres', oldPrice: 12000, newPrice: 38000 },
+      { name: 'Cuci Kering Lipat', oldPrice: 5500, newPrice: 18000 },
+      { name: 'Setrika Saja', oldPrice: 5000, newPrice: 16000 },
+      { name: 'Bedcover & Selimut', oldPrice: 15000, newPrice: 50000 },
+    ];
+    const hasLegacyReguler = db
+      .prepare(`SELECT id FROM services WHERE name = 'Cuci Komplit Reguler' AND price_per_kg = 7000 LIMIT 1`)
+      .get();
+    if (hasLegacyReguler) {
+      db.transaction(() => {
+        for (const item of legacyPriceMap) {
+          const svcRow = db
+            .prepare(`SELECT id, price_per_kg FROM services WHERE name = ? LIMIT 1`)
+            .get(item.name) as { id: number; price_per_kg: number } | undefined;
+          if (!svcRow || Number(svcRow.price_per_kg) !== item.oldPrice) {
+            continue;
+          }
+          db.prepare(`UPDATE services SET price_per_kg = ? WHERE id = ?`).run(
+            item.newPrice,
+            svcRow.id
+          );
+          const ordersToUpdate = db
+            .prepare(
+              `SELECT id, weight_kg FROM orders WHERE service_id = ? AND price_per_kg = ?`
+            )
+            .all(svcRow.id, item.oldPrice) as Array<{ id: number; weight_kg: number }>;
+          for (const ord of ordersToUpdate) {
+            const newTotal = Math.round(Number(ord.weight_kg) * item.newPrice);
+            db.prepare(
+              `UPDATE orders SET price_per_kg = ?, total_amount = ? WHERE id = ?`
+            ).run(item.newPrice, newTotal, ord.id);
+            db.prepare(`UPDATE payments SET amount = ? WHERE order_id = ?`).run(newTotal, ord.id);
+          }
+        }
+      })();
+    }
   }
 }
 
@@ -642,11 +820,11 @@ function seedInitialData(): void {
     `);
 
     const services = [
-      ['Cuci Komplit Reguler', 7000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum'],
-      ['Cuci Komplit Ekspres', 12000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap'],
-      ['Cuci Kering Lipat', 5500, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi'],
-      ['Setrika Saja', 5000, 24, 'Setrika uap halus dengan pelicin pakaian'],
-      ['Bedcover & Selimut', 15000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau'],
+      ['Cuci Komplit Reguler', 25000, 48, 'Cuci bersih, pengeringan, setrika uap rapi, dan parfum'],
+      ['Cuci Komplit Ekspres', 38000, 24, 'Layanan kilat 24 jam cuci bersih dan setrika uap'],
+      ['Cuci Kering Lipat', 18000, 24, 'Cuci bersih, pengeringan higienis, dan lipat rapi'],
+      ['Setrika Saja', 16000, 24, 'Setrika uap halus dengan pelicin pakaian'],
+      ['Bedcover & Selimut', 50000, 48, 'Pencucian khusus ukuran besar dengan anti-tungau'],
     ] as const;
 
     const serviceIds: number[] = [];

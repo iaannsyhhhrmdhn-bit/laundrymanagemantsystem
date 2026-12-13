@@ -77,9 +77,11 @@ if ($type === 'operational') {
         "SELECT o.order_number, o.entry_date,
                 COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
                 s.name AS service_name,
-                p.payment_method, p.payment_status, p.amount
-         FROM payments p
-         JOIN orders o ON o.id = p.order_id
+                COALESCE(p.payment_method, 'Tunai') AS payment_method,
+                COALESCE(p.payment_status, 'Belum Lunas') AS payment_status,
+                COALESCE(p.amount, o.total_amount) AS amount
+         FROM orders o
+         LEFT JOIN payments p ON p.order_id = o.id
          LEFT JOIN customers c ON c.id = o.customer_id
          JOIN services s ON s.id = o.service_id
          WHERE DATE(o.entry_date) BETWEEN ? AND ?

@@ -27,10 +27,10 @@ $todayWeightKg = (float) $stmtWeight->fetchColumn();
 $todayRevenue = 0;
 if ($isKepala) {
     $stmtRev = $pdo->prepare(
-        "SELECT COALESCE(SUM(p.amount), 0)
-         FROM payments p
-         JOIN orders o ON o.id = p.order_id
-         WHERE p.payment_status = 'Lunas' AND DATE(o.entry_date) = ?"
+        "SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0)
+         FROM orders o
+         LEFT JOIN payments p ON p.order_id = o.id
+         WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND DATE(o.entry_date) = ?"
     );
     $stmtRev->execute([$today]);
     $todayRevenue = (int) $stmtRev->fetchColumn();
@@ -43,10 +43,10 @@ $chartOrders = [];
 
 $stmtDayOrders = $pdo->prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(weight_kg), 0) AS wt FROM orders WHERE DATE(entry_date) = ?');
 $stmtDayRev = $pdo->prepare(
-    "SELECT COALESCE(SUM(p.amount), 0)
-     FROM payments p
-     JOIN orders o ON o.id = p.order_id
-     WHERE p.payment_status = 'Lunas' AND DATE(o.entry_date) = ?"
+    "SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0)
+     FROM orders o
+     LEFT JOIN payments p ON p.order_id = o.id
+     WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND DATE(o.entry_date) = ?"
 );
 
 for ($offset = -6; $offset <= 0; $offset++) {

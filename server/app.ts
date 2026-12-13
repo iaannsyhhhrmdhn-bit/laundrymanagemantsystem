@@ -1,11 +1,15 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  bumpDbRevision,
   db,
   ensureDatabaseReady,
+  exportSqlJsDatabaseBytes,
   getAdminPasswordState,
+  getDbRevision,
   getLocalTodayDate,
   hashPassword,
+  restoreSqlJsDatabaseBytes,
   verifyEnvSecret,
   verifyPassword,
   type DbUser,
@@ -13,9 +17,12 @@ import {
   type PaymentStatus,
 } from './db.js';
 import {
+  canSyncAcrossInstances,
   requireAuth,
   requireRole,
   signAuthToken,
+  signDbSnapshot,
+  verifyAndDecodeDbSnapshot,
   type AuthenticatedRequest,
 } from './auth.js';
 
@@ -30,19 +37,73 @@ app.use((req, _res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '2mb' }));
 
 // Ensure database is initialized before every /api request (safe for serverless cold starts)
-app.use('/api', async (_req, res, next) => {
+app.use('/api', async (req, res, next) => {
   try {
     await ensureDatabaseReady();
-    next();
   } catch (err) {
     console.error('Database initialization error:', err);
     res.status(500).json({
       error: 'Layanan database sedang tidak tersedia. Silakan coba beberapa saat lagi.',
     });
+    return;
   }
+
+  if (!canSyncAcrossInstances()) {
+    next();
+    return;
+  }
+
+  const subPath = req.path || '';
+  if (subPath === '/sync/restore' || subPath === '/health') {
+    next();
+    return;
+  }
+
+  const currentRev = getDbRevision();
+  const rawHeaderRev = req.headers['x-db-rev'];
+  const clientRev =
+    typeof rawHeaderRev === 'string' && /^\d+$/.test(rawHeaderRev.trim())
+      ? Number(rawHeaderRev.trim())
+      : 0;
+
+  if (clientRev > currentRev) {
+    res.status(409).json({
+      code: 'DB_SYNC_REQUIRED',
+      serverRev: currentRev,
+      error: 'Sinkronisasi data server diperlukan.',
+    });
+    return;
+  }
+
+  const isMutatingRoute =
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    subPath !== '/auth/login' &&
+    subPath !== '/auth/staff-login';
+
+  const originalJson = res.json.bind(res);
+  res.json = ((body?: unknown) => {
+    if (res.statusCode < 400 && body && typeof body === 'object' && !Array.isArray(body)) {
+      let latestRev = getDbRevision();
+      const shouldIncludeSnapshot = isMutatingRoute || latestRev > clientRev;
+      if (isMutatingRoute) {
+        latestRev = bumpDbRevision();
+      }
+      if (shouldIncludeSnapshot && latestRev > 0) {
+        const bytes = exportSqlJsDatabaseBytes();
+        if (bytes) {
+          (body as Record<string, unknown>).__sync = signDbSnapshot(latestRev, bytes);
+        }
+      }
+      res.setHeader('X-Db-Rev', String(latestRev));
+    }
+    return originalJson(body);
+  }) as Response['json'];
+
+  next();
 });
 
 // Helper: local YYYY-MM-DD for N days ago
@@ -107,6 +168,42 @@ function resolvePeriodRange(
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+// Serverless cross-instance database state sync (HMAC-SHA256 verified)
+app.post('/api/sync/restore', (req, res) => {
+  if (!canSyncAcrossInstances()) {
+    res.json({ synced: false, rev: getDbRevision() });
+    return;
+  }
+
+  const decoded = verifyAndDecodeDbSnapshot(req.body);
+  if (!decoded) {
+    res.status(400).json({
+      code: 'DB_SYNC_INVALID',
+      error: 'Snapshot sinkronisasi tidak valid.',
+    });
+    return;
+  }
+
+  const currentRev = getDbRevision();
+  if (decoded.rev > currentRev) {
+    try {
+      const nextRev = restoreSqlJsDatabaseBytes(decoded.bytes);
+      res.setHeader('X-Db-Rev', String(nextRev));
+      res.json({ synced: true, rev: nextRev });
+      return;
+    } catch {
+      res.status(400).json({
+        code: 'DB_SYNC_INVALID',
+        error: 'Data snapshot tidak dapat dipulihkan.',
+      });
+      return;
+    }
+  }
+
+  res.setHeader('X-Db-Rev', String(currentRev));
+  res.json({ synced: false, rev: currentRev });
 });
 
 // Simple in-memory rate limit for Kepala Toko login attempts
@@ -396,10 +493,10 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
       (
         db
           .prepare(
-            `SELECT COALESCE(SUM(p.amount), 0) as total
-             FROM payments p
-             JOIN orders o ON o.id = p.order_id
-             WHERE p.payment_status = 'Lunas' AND substr(o.entry_date, 1, 10) = ?`
+            `SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0) as total
+             FROM orders o
+             LEFT JOIN payments p ON p.order_id = o.id
+             WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND substr(o.entry_date, 1, 10) = ?`
           )
           .get(today) as { total: number }
       ).total
@@ -431,10 +528,10 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     if (isKepalaToko) {
       const revRow = db
         .prepare(
-          `SELECT COALESCE(SUM(p.amount), 0) as revenue
-           FROM payments p
-           JOIN orders o ON o.id = p.order_id
-           WHERE p.payment_status = 'Lunas' AND substr(o.entry_date, 1, 10) = ?`
+          `SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0) as revenue
+           FROM orders o
+           LEFT JOIN payments p ON p.order_id = o.id
+           WHERE COALESCE(p.payment_status, 'Belum Lunas') = 'Lunas' AND substr(o.entry_date, 1, 10) = ?`
         )
         .get(dateStr) as { revenue: number };
 
@@ -1241,9 +1338,11 @@ app.get('/api/reports/financial', requireAuth, requireRole('kepala_toko'), (req,
       `SELECT o.id, o.order_number, o.entry_date as transaction_date,
               COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') as customer_name,
               s.name as service_name,
-              p.amount, p.payment_method, p.payment_status
-       FROM payments p
-       JOIN orders o ON o.id = p.order_id
+              COALESCE(p.amount, o.total_amount) as amount,
+              COALESCE(p.payment_method, 'Tunai') as payment_method,
+              COALESCE(p.payment_status, 'Belum Lunas') as payment_status
+       FROM orders o
+       LEFT JOIN payments p ON p.order_id = o.id
        LEFT JOIN customers c ON c.id = o.customer_id
        JOIN services s ON s.id = o.service_id
        WHERE substr(o.entry_date, 1, 10) BETWEEN ? AND ?

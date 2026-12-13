@@ -67,14 +67,16 @@ $range = resolve_period_range(
 );
 $activeTab = ($_GET['tab'] ?? 'income') === 'expense' ? 'expense' : 'income';
 
-// Pemasukan dari pembayaran pesanan
+// Pemasukan dari pembayaran pesanan (berbasis pesanan agar selalu sinkron)
 $incStmt = $pdo->prepare(
     "SELECT o.id, o.order_number, o.entry_date AS transaction_date,
             COALESCE(c.name, NULLIF(o.customer_name_snapshot, ''), 'Pelanggan Dihapus') AS customer_name,
             s.name AS service_name,
-            p.amount, p.payment_method, p.payment_status
-     FROM payments p
-     JOIN orders o ON o.id = p.order_id
+            COALESCE(p.amount, o.total_amount) AS amount,
+            COALESCE(p.payment_method, 'Tunai') AS payment_method,
+            COALESCE(p.payment_status, 'Belum Lunas') AS payment_status
+     FROM orders o
+     LEFT JOIN payments p ON p.order_id = o.id
      LEFT JOIN customers c ON c.id = o.customer_id
      JOIN services s ON s.id = o.service_id
      WHERE DATE(o.entry_date) BETWEEN ? AND ?
