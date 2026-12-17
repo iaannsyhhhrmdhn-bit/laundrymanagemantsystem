@@ -7,7 +7,6 @@ import {
   Lock,
   ShieldCheck,
   UserCheck,
-  WashingMachine,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../services/api';
@@ -186,12 +185,16 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-blue-950/95 via-blue-900/75 to-blue-900/60" />
 
-        <div className="relative z-10 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-300/30 flex items-center justify-center">
-            <WashingMachine className="w-6 h-6 text-blue-200" />
+        <div className="relative z-10 flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-xl overflow-hidden shadow-md ring-1 ring-white/25 shrink-0 bg-blue-950">
+            <img
+              src="/assets/aistudio/image_a3a9f881.png"
+              alt="Logo KilauWash"
+              className="w-full h-full object-cover scale-[1.06]"
+            />
           </div>
-          <span className="font-display text-lg font-bold tracking-tight text-white">
-            Laundry Management System
+          <span className="font-display text-xl font-bold tracking-tight text-white">
+            KilauWash
           </span>
         </div>
 

@@ -12,7 +12,6 @@ import {
   Menu,
   Users,
   Wallet,
-  WashingMachine,
   X,
 } from 'lucide-react';
 import { OrderDetailModal } from './components/OrderDetailModal';
@@ -279,14 +278,18 @@ export default function App() {
         {/* Sidebar Brand */}
         <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-              <WashingMachine className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl overflow-hidden shadow-sm ring-1 ring-slate-200 shrink-0 bg-blue-950">
+              <img
+                src="/assets/aistudio/image_a3a9f881.png"
+                alt="Logo KilauWash"
+                className="w-full h-full object-cover scale-[1.06]"
+              />
             </div>
             <div className="min-w-0">
               <p className="font-display text-sm font-bold text-slate-900 truncate">
-                Laundry Management
+                KilauWash
               </p>
-              <p className="text-[11px] text-slate-500 truncate">Sistem Manajemen Usaha</p>
+              <p className="text-[11px] text-slate-500 truncate">Sistem Manajemen Laundry</p>
             </div>
           </div>
           <button
@@ -373,9 +376,16 @@ export default function App() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
+            <div className="flex items-center gap-2.5 text-sm min-w-0">
+              <div className="w-7 h-7 rounded-lg overflow-hidden ring-1 ring-slate-200 shrink-0 bg-blue-950">
+                <img
+                  src="/assets/aistudio/image_a3a9f881.png"
+                  alt="Logo KilauWash"
+                  className="w-full h-full object-cover scale-[1.06]"
+                />
+              </div>
               <span className="font-display font-bold text-slate-900 truncate">
-                Laundry Management System
+                KilauWash
               </span>
               <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
                 /

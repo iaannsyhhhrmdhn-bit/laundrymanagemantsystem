@@ -33,7 +33,8 @@ $navItems = [
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title><?= e($pageTitle) ?> — Laundry Management System</title>
+  <link rel="icon" type="image/png" href="assets/kilauwash-logo.png">
+  <title><?= e($pageTitle) ?> — KilauWash</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
@@ -68,17 +69,12 @@ $navItems = [
   <aside id="app-sidebar" class="fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col transform -translate-x-full transition-transform duration-200 lg:static lg:translate-x-0 no-print">
     <div class="h-16 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
       <a href="dashboard.php" class="flex items-center gap-2.5 min-w-0">
-        <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="2" width="18" height="20" rx="2"/>
-            <path d="M3 7h18"/>
-            <circle cx="12" cy="14" r="4"/>
-            <path d="M12 10a4 4 0 0 1 0 8"/>
-          </svg>
+        <div class="w-9 h-9 rounded-xl overflow-hidden shadow-sm ring-1 ring-slate-200 shrink-0 bg-blue-950">
+          <img src="assets/kilauwash-logo.png" alt="Logo KilauWash" class="w-full h-full object-cover scale-[1.06]">
         </div>
         <div class="min-w-0">
-          <p class="font-display text-sm font-bold text-slate-900 truncate">Laundry Management</p>
-          <p class="text-[11px] text-slate-500 truncate">Sistem Manajemen Usaha</p>
+          <p class="font-display text-sm font-bold text-slate-900 truncate">KilauWash</p>
+          <p class="text-[11px] text-slate-500 truncate">Sistem Manajemen Laundry</p>
         </div>
       </a>
       <button type="button" onclick="toggleSidebar(false)" class="lg:hidden p-1.5 text-slate-500 hover:text-slate-800 rounded-lg" aria-label="Tutup menu">
@@ -128,8 +124,11 @@ $navItems = [
         <button type="button" onclick="toggleSidebar(true)" class="lg:hidden p-2 text-slate-600 hover:bg-slate-100 rounded-lg" aria-label="Buka menu">
           <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
-        <div class="flex items-center gap-2 text-sm min-w-0">
-          <span class="font-display font-bold text-slate-900 truncate">Laundry Management System</span>
+        <div class="flex items-center gap-2.5 text-sm min-w-0">
+          <div class="w-7 h-7 rounded-lg overflow-hidden ring-1 ring-slate-200 shrink-0 bg-blue-950">
+            <img src="assets/kilauwash-logo.png" alt="Logo KilauWash" class="w-full h-full object-cover scale-[1.06]">
+          </div>
+          <span class="font-display font-bold text-slate-900 truncate">KilauWash</span>
           <span class="text-slate-300 hidden sm:inline" aria-hidden="true">/</span>
           <span class="text-slate-600 font-medium hidden sm:inline truncate"><?= e($pageTitle) ?></span>
         </div>

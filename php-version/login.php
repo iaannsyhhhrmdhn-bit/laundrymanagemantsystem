@@ -167,7 +167,8 @@ $flashes = get_flashes();
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Masuk — Laundry Management System</title>
+  <link rel="icon" type="image/png" href="assets/kilauwash-logo.png">
+  <title>Masuk — KilauWash</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
@@ -180,16 +181,11 @@ $flashes = get_flashes();
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased flex flex-col lg:flex-row">
   <!-- Panel Kiri -->
   <div class="lg:w-1/2 bg-gradient-to-br from-blue-900 via-blue-800 to-slate-900 text-white p-8 lg:p-14 flex flex-col justify-between">
-    <div class="flex items-center gap-3">
-      <div class="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center">
-        <svg class="w-6 h-6 text-blue-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="2" width="18" height="20" rx="2"/>
-          <path d="M3 7h18"/>
-          <circle cx="12" cy="14" r="4"/>
-          <path d="M12 10a4 4 0 0 1 0 8"/>
-        </svg>
+    <div class="flex items-center gap-3.5">
+      <div class="w-12 h-12 rounded-xl overflow-hidden shadow-md ring-1 ring-white/25 shrink-0 bg-blue-950">
+        <img src="assets/kilauwash-logo.png" alt="Logo KilauWash" class="w-full h-full object-cover scale-[1.06]">
       </div>
-      <span class="font-display text-lg font-bold tracking-tight">Laundry Management System</span>
+      <span class="font-display text-xl font-bold tracking-tight">KilauWash</span>
     </div>
 
     <div class="my-10 lg:my-0 max-w-lg space-y-5">
