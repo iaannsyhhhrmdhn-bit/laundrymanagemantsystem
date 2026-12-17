@@ -15,7 +15,7 @@
       "destination": "/api/index?__path=$1"
     },
     {
-      "source": "/((?!api/|src/|assets/).*)",
+      "source": "/((?!api/|src/|assets/|laundry-management-system\\.zip).*)",
       "destination": "/index.html"
     }
   ]

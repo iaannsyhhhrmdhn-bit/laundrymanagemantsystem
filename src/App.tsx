@@ -5,6 +5,7 @@ import {
   Bell,
   ClipboardList,
   FilePlus2,
+  FolderArchive,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -320,6 +321,17 @@ export default function App() {
               <p className="text-xs text-blue-700 font-medium truncate">{roleDisplay}</p>
             </div>
           </div>
+          {user.role === 'kepala_toko' && (
+            <a
+              href="/laundry-management-system.zip"
+              download="laundry-management-system.zip"
+              onClick={() => showSuccess('Mengunduh file ZIP proyek web...')}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors"
+            >
+              <FolderArchive className="w-3.5 h-3.5" />
+              <span>Unduh File ZIP Web</span>
+            </a>
+          )}
           <button
             type="button"
             onClick={handleLogout}
