@@ -39,7 +39,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  VALUES (?, ?, ?, ?, ?, ?)'
             );
             $ins->execute([$title, $category, $amount, $expenseDate, $notes, (int) $user['id']]);
-            set_flash('success', 'Pengeluaran operasional berhasil dicatat.');
+            $limitAfter = get_expense_limit_summary($pdo, substr($expenseDate, 0, 7));
+            if ($limitAfter['status'] === 'exceeded') {
+                $overText = $limitAfter['over_amount'] > 0
+                    ? 'Melebihi limit sebesar ' . format_rupiah($limitAfter['over_amount']) . '.'
+                    : 'Sudah tepat mencapai batas limit.';
+                set_flash('warning', "PERINGATAN BATAS PENGELUARAN: Total pengeluaran {$limitAfter['month_label']} mencapai " . format_rupiah($limitAfter['monthly_total']) . " ({$limitAfter['expense_count']} pos) dari batas limit " . format_rupiah($limitAfter['limit']) . ". {$overText}");
+            } elseif ($limitAfter['status'] === 'warning') {
+                set_flash('warning', "Pengingat Pengeluaran ({$limitAfter['percent']}%): Total pengeluaran {$limitAfter['month_label']} kini " . format_rupiah($limitAfter['monthly_total']) . " ({$limitAfter['expense_count']} pos) dari batas limit " . format_rupiah($limitAfter['limit']) . " (Sisa " . format_rupiah($limitAfter['remaining']) . ").");
+            } else {
+                set_flash('success', "Pengeluaran dicatat! Total pengeluaran {$limitAfter['month_label']}: " . format_rupiah($limitAfter['monthly_total']) . " ({$limitAfter['expense_count']} pos) dari batas limit " . format_rupiah($limitAfter['limit']) . " (Sisa " . format_rupiah($limitAfter['remaining']) . ").");
+            }
         }
     } elseif ($action === 'delete_expense') {
         $expId = (int) ($_POST['expense_id'] ?? 0);
@@ -169,6 +179,9 @@ $baseTabQuery = http_build_query([
     'end_date'   => $range['end'],
 ]);
 
+$limitSummary = get_expense_limit_summary($pdo);
+$expenseMonthTotals = get_expense_month_totals_map($pdo);
+
 $pageTitle = 'Laporan Keuangan';
 $activeMenu = 'financial-report';
 require __DIR__ . '/includes/layout_start.php';
@@ -210,6 +223,48 @@ require __DIR__ . '/includes/layout_start.php';
       <input type="date" name="end_date" value="<?= e($range['end']) ?>" class="px-3 py-1.5 text-xs border border-slate-300 rounded-lg">
       <button type="submit" class="px-3 py-1.5 text-xs font-semibold bg-slate-800 text-white hover:bg-slate-900 rounded-lg">Filter</button>
     </form>
+  </div>
+
+  <!-- Monitor Batas Pengeluaran Bulanan (Limit Rp 5.000.000) -->
+  <?php
+    $lsEx = $limitSummary['status'] === 'exceeded';
+    $lsWarn = $limitSummary['status'] === 'warning';
+    $lsBoxClass = $lsEx ? 'bg-rose-50 border-rose-300' : ($lsWarn ? 'bg-amber-50 border-amber-300' : 'bg-white border-slate-200');
+    $lsBarClass = $lsEx ? 'bg-rose-600' : ($lsWarn ? 'bg-amber-500' : 'bg-blue-600');
+  ?>
+  <div class="rounded-xl border p-4 sm:p-5 space-y-3 <?= $lsBoxClass ?>" <?= $limitSummary['status'] !== 'normal' ? 'role="alert"' : '' ?>>
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="font-display text-sm sm:text-base font-bold <?= $lsEx ? 'text-rose-950' : ($lsWarn ? 'text-amber-950' : 'text-slate-900') ?>">
+            <?= $lsEx
+                ? 'Peringatan: Pengeluaran ' . e($limitSummary['month_label']) . ' Sudah Mencapai/Melebihi Batas Limit!'
+                : ($lsWarn
+                    ? 'Pengingat: Pengeluaran ' . e($limitSummary['month_label']) . ' Mendekati Batas Limit'
+                    : 'Monitor Batas Pengeluaran (' . e($limitSummary['month_label']) . ')') ?>
+          </h2>
+          <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold <?= $lsEx ? 'bg-rose-200 text-rose-900' : ($lsWarn ? 'bg-amber-200 text-amber-900' : 'bg-emerald-100 text-emerald-800') ?>">
+            <?= e((string) $limitSummary['percent']) ?>% dari Limit
+          </span>
+        </div>
+        <p class="text-xs mt-1 <?= $lsEx ? 'text-rose-800' : ($lsWarn ? 'text-amber-800' : 'text-slate-600') ?>">
+          Total pengeluaran bulan ini: <strong class="font-mono text-slate-900"><?= e(format_rupiah($limitSummary['monthly_total'])) ?></strong>
+          (<?= $limitSummary['expense_count'] ?> pos) · Batas Limit: <strong class="font-mono text-slate-900"><?= e(format_rupiah($limitSummary['limit'])) ?></strong> ·
+          <?php if ($lsEx): ?>
+            <?= $limitSummary['over_amount'] > 0 ? 'Melebihi batas ' . e(format_rupiah($limitSummary['over_amount'])) . '. Segera evaluasi biaya operasional.' : 'Tepat mencapai batas limit bulanan.' ?>
+          <?php else: ?>
+            Sisa batas aman: <?= e(format_rupiah($limitSummary['remaining'])) ?>
+          <?php endif; ?>
+        </p>
+      </div>
+      <div class="text-left sm:text-right shrink-0">
+        <p class="text-[11px] text-slate-500">Batas Limit Pengeluaran</p>
+        <p class="text-base font-bold font-mono tabular-nums text-slate-900"><?= e(format_rupiah($limitSummary['limit'])) ?></p>
+      </div>
+    </div>
+    <div class="w-full h-2.5 bg-slate-200/80 rounded-full overflow-hidden">
+      <div class="h-full rounded-full <?= $lsBarClass ?>" style="width: <?= min(100, max(0, (float) $limitSummary['percent'])) ?>%"></div>
+    </div>
   </div>
 
   <!-- 3 Kartu Keuangan -->
@@ -273,14 +328,14 @@ require __DIR__ . '/includes/layout_start.php';
         </div>
         <div>
           <label class="block text-xs font-medium text-slate-700 mb-1">Tanggal</label>
-          <input type="date" name="expense_date" required value="<?= e(date('Y-m-d')) ?>"
+          <input type="date" id="exp-date-input" name="expense_date" required value="<?= e(date('Y-m-d')) ?>"
                  class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg">
         </div>
       </div>
 
       <div>
         <label class="block text-xs font-medium text-slate-700 mb-1">Nominal (Rp)</label>
-        <input type="number" name="amount" min="1000" step="500" required placeholder="150000"
+        <input type="number" id="exp-amount-input" name="amount" min="1000" step="500" required placeholder="150000"
                class="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
       </div>
 
@@ -288,6 +343,38 @@ require __DIR__ . '/includes/layout_start.php';
         <label class="block text-xs font-medium text-slate-700 mb-1">Catatan (Opsional)</label>
         <input type="text" name="notes" placeholder="Catatan tambahan..."
                class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600">
+      </div>
+
+      <!-- Live Notifikasi Jumlah Pengeluaran & Batas Limit Rp 5.000.000 -->
+      <div id="live-expense-limit-box" class="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2 text-slate-800" aria-live="polite">
+        <div class="flex items-center justify-between gap-2">
+          <span id="live-exp-title" class="text-xs font-bold">Info Jumlah &amp; Batas Pengeluaran</span>
+          <span id="live-exp-pct" class="font-mono text-[11px] font-bold tabular-nums">0%</span>
+        </div>
+        <div class="space-y-1 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span id="live-exp-month-label" class="text-slate-600">Total bulan ini:</span>
+            <span id="live-exp-base" class="font-mono font-semibold tabular-nums">Rp 0</span>
+          </div>
+          <div id="live-exp-projected-rows" class="hidden space-y-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-slate-600">Nominal sedang ditulis:</span>
+              <span id="live-exp-entered" class="font-mono font-semibold tabular-nums text-blue-700">+ Rp 0</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+              <span class="font-semibold">Proyeksi total setelah simpan:</span>
+              <span id="live-exp-projected" class="font-mono font-bold tabular-nums">Rp 0</span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+            <span class="font-medium">Batas Limit Pengeluaran:</span>
+            <span class="font-mono font-bold tabular-nums">Rp 5.000.000</span>
+          </div>
+        </div>
+        <div class="w-full h-1.5 bg-white/80 rounded-full overflow-hidden border border-slate-200/60">
+          <div id="live-exp-bar" class="h-full bg-blue-600 rounded-full transition-all duration-200" style="width: 0%"></div>
+        </div>
+        <p id="live-exp-hint" class="text-[11px] leading-snug"></p>
       </div>
 
       <button type="submit" class="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg transition-colors">
@@ -438,5 +525,85 @@ require __DIR__ . '/includes/layout_start.php';
   });
 </script>
 <?php endif; ?>
+
+<script>
+  (function () {
+    const EXPENSE_LIMIT = 5000000;
+    const EXPENSE_WARN = 4000000;
+    const monthTotals = <?= json_encode($expenseMonthTotals, JSON_UNESCAPED_UNICODE) ?>;
+    const monthsId = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+
+    const dateInput = document.getElementById('exp-date-input');
+    const amountInput = document.getElementById('exp-amount-input');
+    const box = document.getElementById('live-expense-limit-box');
+    const titleEl = document.getElementById('live-exp-title');
+    const pctEl = document.getElementById('live-exp-pct');
+    const monthLabelEl = document.getElementById('live-exp-month-label');
+    const baseEl = document.getElementById('live-exp-base');
+    const projRowsEl = document.getElementById('live-exp-projected-rows');
+    const enteredEl = document.getElementById('live-exp-entered');
+    const projectedEl = document.getElementById('live-exp-projected');
+    const barEl = document.getElementById('live-exp-bar');
+    const hintEl = document.getElementById('live-exp-hint');
+
+    function fmtRp(n) {
+      return 'Rp ' + Math.round(n).toLocaleString('id-ID');
+    }
+    function fmtMonth(ym) {
+      const parts = (ym || '').split('-');
+      const idx = Number(parts[1]) - 1;
+      return ((monthsId[idx] || parts[1] || ym) + ' ' + (parts[0] || '')).trim();
+    }
+
+    function updatePreview() {
+      const ym = (dateInput?.value || '<?= e(date('Y-m-d')) ?>').slice(0, 7);
+      const mLabel = fmtMonth(ym);
+      const base = Number(monthTotals[ym] || 0);
+      const rawVal = Number(amountInput?.value || 0);
+      const entered = Number.isFinite(rawVal) && rawVal > 0 ? Math.round(rawVal) : 0;
+      const projected = base + entered;
+      const pct = Number(((projected / EXPENSE_LIMIT) * 100).toFixed(1));
+      const rem = Math.max(0, EXPENSE_LIMIT - projected);
+      const over = Math.max(0, projected - EXPENSE_LIMIT);
+
+      const isEx = projected >= EXPENSE_LIMIT;
+      const isWarn = !isEx && projected >= EXPENSE_WARN;
+
+      box.className = 'rounded-xl border p-3.5 space-y-2 transition-colors ' +
+        (isEx ? 'bg-rose-50 border-rose-300 text-rose-900' : (isWarn ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-800'));
+
+      titleEl.textContent = isEx ? 'Peringatan: Melebihi Batas 5 Juta!' : (isWarn ? 'Pengingat: Mendekati Batas 5 Juta' : 'Info Jumlah & Batas Pengeluaran');
+      pctEl.textContent = pct + '%';
+      monthLabelEl.textContent = 'Total bulan ' + mLabel + ':';
+      baseEl.textContent = fmtRp(base);
+
+      if (entered > 0) {
+        projRowsEl.classList.remove('hidden');
+        enteredEl.textContent = '+ ' + fmtRp(entered);
+        projectedEl.textContent = fmtRp(projected);
+      } else {
+        projRowsEl.classList.add('hidden');
+      }
+
+      barEl.className = 'h-full rounded-full transition-all duration-200 ' +
+        (isEx ? 'bg-rose-600' : (isWarn ? 'bg-amber-500' : 'bg-blue-600'));
+      barEl.style.width = Math.min(100, Math.max(0, pct)) + '%';
+
+      if (isEx) {
+        hintEl.textContent = over > 0
+          ? 'Pengeluaran ini akan membuat total melampaui batas limit Rp 5.000.000 sebesar ' + fmtRp(over) + '.'
+          : 'Total pengeluaran akan tepat mencapai batas maksimal Rp 5.000.000.';
+      } else if (isWarn) {
+        hintEl.textContent = 'Hati-hati, sisa batas pengeluaran bulan ini tinggal ' + fmtRp(rem) + '.';
+      } else {
+        hintEl.textContent = 'Sisa batas limit bulan ' + mLabel + ': ' + fmtRp(rem) + '.';
+      }
+    }
+
+    if (dateInput) dateInput.addEventListener('change', updatePreview);
+    if (amountInput) amountInput.addEventListener('input', updatePreview);
+    updatePreview();
+  })();
+</script>
 
 <?php require __DIR__ . '/includes/layout_end.php'; ?>

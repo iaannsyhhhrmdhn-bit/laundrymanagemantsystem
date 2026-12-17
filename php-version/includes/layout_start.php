@@ -14,6 +14,9 @@ $pdoLayout = get_db();
 $notifications = fetch_recent_notifications($pdoLayout, 10);
 $flashes = get_flashes();
 $isKepala = ($user['role'] ?? '') === 'kepala_toko';
+$expenseAlert = $isKepala ? get_expense_limit_summary($pdoLayout) : null;
+$hasExpenseWarning = $isKepala && $expenseAlert !== null && $expenseAlert['status'] !== 'normal';
+$notifBadgeCount = count($notifications) + ($hasExpenseWarning ? 1 : 0);
 
 $navItems = [
     ['id' => 'dashboard',          'label' => 'Dashboard',           'href' => 'dashboard.php',          'roles' => ['kepala_toko', 'pegawai'], 'icon' => '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>'],
@@ -137,9 +140,17 @@ $navItems = [
         <div class="relative" id="notif-wrapper">
           <button type="button" onclick="toggleNotif()" class="relative p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors" aria-label="Notifikasi">
             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            <?php if (count($notifications) > 0): ?>
-              <span class="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                <?= count($notifications) > 9 ? '9+' : count($notifications) ?>
+            <?php if ($notifBadgeCount > 0): ?>
+              <?php
+                $badgeBg = 'bg-blue-600';
+                if ($expenseAlert !== null && $expenseAlert['status'] === 'exceeded') {
+                    $badgeBg = 'bg-rose-600';
+                } elseif ($expenseAlert !== null && $expenseAlert['status'] === 'warning') {
+                    $badgeBg = 'bg-amber-600';
+                }
+              ?>
+              <span class="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full <?= $badgeBg ?> text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <?= $notifBadgeCount > 9 ? '9+' : $notifBadgeCount ?>
               </span>
             <?php endif; ?>
           </button>
@@ -149,6 +160,39 @@ $navItems = [
               <span class="text-xs font-bold text-slate-900">Pembaruan Status Terbaru</span>
               <span class="text-[11px] text-slate-500 tabular-nums"><?= count($notifications) ?> aktivitas</span>
             </div>
+            <?php if ($isKepala && $expenseAlert !== null): ?>
+              <?php
+                $expBoxClass = $expenseAlert['status'] === 'exceeded'
+                    ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-200 text-rose-900'
+                    : ($expenseAlert['status'] === 'warning'
+                        ? 'bg-amber-50 hover:bg-amber-100/80 border-amber-200 text-amber-950'
+                        : 'bg-blue-50/50 hover:bg-blue-50 border-slate-200 text-blue-900');
+              ?>
+              <a href="financial_report.php" class="block px-4 py-3 border-b transition-colors space-y-1 <?= $expBoxClass ?>">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold">
+                    <?= $expenseAlert['status'] === 'exceeded'
+                        ? 'Limit Pengeluaran 5 Juta Tercapai!'
+                        : ($expenseAlert['status'] === 'warning'
+                            ? 'Pengingat Batas Pengeluaran'
+                            : 'Monitor Batas Pengeluaran') ?>
+                  </span>
+                  <span class="text-[11px] font-mono font-bold tabular-nums"><?= e((string) $expenseAlert['percent']) ?>%</span>
+                </div>
+                <p class="text-xs text-slate-700 tabular-nums">
+                  Total <?= e($expenseAlert['month_label']) ?>:
+                  <strong class="font-mono"><?= e(format_rupiah($expenseAlert['monthly_total'])) ?></strong>
+                  / Limit <strong class="font-mono"><?= e(format_rupiah($expenseAlert['limit'])) ?></strong>
+                </p>
+                <p class="text-[11px] text-slate-500">
+                  <?php if ($expenseAlert['status'] === 'exceeded'): ?>
+                    <?= $expenseAlert['over_amount'] > 0 ? 'Melebihi limit ' . e(format_rupiah($expenseAlert['over_amount'])) . '. Klik untuk tinjau.' : 'Mencapai batas maksimal bulan ini. Klik untuk tinjau.' ?>
+                  <?php else: ?>
+                    Sisa anggaran bulan ini: <?= e(format_rupiah($expenseAlert['remaining'])) ?>. Klik untuk kelola.
+                  <?php endif; ?>
+                </p>
+              </a>
+            <?php endif; ?>
             <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
               <?php if (empty($notifications)): ?>
                 <p class="p-6 text-center text-xs text-slate-500">Belum ada aktivitas status.</p>
@@ -186,8 +230,15 @@ $navItems = [
       <?php if (!empty($flashes)): ?>
         <div class="space-y-2 mb-5 no-print" id="flash-container">
           <?php foreach ($flashes as $f): ?>
-            <?php $isOk = $f['type'] === 'success'; ?>
-            <div class="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm <?= $isOk ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-rose-50 border-rose-200 text-rose-800' ?>" role="alert">
+            <?php
+              $flashStyle = 'bg-rose-50 border-rose-200 text-rose-800';
+              if ($f['type'] === 'success') {
+                  $flashStyle = 'bg-emerald-50 border-emerald-200 text-emerald-800';
+              } elseif ($f['type'] === 'warning') {
+                  $flashStyle = 'bg-amber-50 border-amber-300 text-amber-900';
+              }
+            ?>
+            <div class="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm <?= $flashStyle ?>" role="alert">
               <span class="font-medium"><?= e($f['message']) ?></span>
               <button type="button" onclick="this.parentElement.remove()" class="opacity-60 hover:opacity-100 text-xs font-bold px-1">✕</button>
             </div>

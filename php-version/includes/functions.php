@@ -157,8 +157,9 @@ function set_flash(string $type, string $message): void
     if (!isset($_SESSION['flashes']) || !is_array($_SESSION['flashes'])) {
         $_SESSION['flashes'] = [];
     }
+    $normalized = in_array($type, ['success', 'warning', 'error'], true) ? $type : 'error';
     $_SESSION['flashes'][] = [
-        'type'    => $type === 'success' ? 'success' : 'error',
+        'type'    => $normalized,
         'message' => $message,
     ];
 }
@@ -450,3 +451,86 @@ function csv_safe_cell(string|int|float|null $val): string
     }
     return $str;
 }
+
+const EXPENSE_LIMIT_AMOUNT = 5000000;
+const EXPENSE_WARNING_THRESHOLD = 4000000;
+
+function format_month_label_id(string $yearMonth): string
+{
+    $months = [
+        '01' => 'Januari', '02' => 'Februari', '03' => 'Maret', '04' => 'April',
+        '05' => 'Mei', '06' => 'Juni', '07' => 'Juli', '08' => 'Agustus',
+        '09' => 'September', '10' => 'Oktober', '11' => 'November', '12' => 'Desember',
+    ];
+    $parts = explode('-', $yearMonth);
+    $y = $parts[0] ?? date('Y');
+    $m = $parts[1] ?? date('m');
+    return ($months[$m] ?? $m) . ' ' . $y;
+}
+
+/**
+ * Ringkasan pengeluaran bulanan terhadap batas limit Rp 5.000.000.
+ *
+ * @return array{year_month:string,month_label:string,monthly_total:int,expense_count:int,limit:int,warning_threshold:int,remaining:int,over_amount:int,percent:float,status:string}
+ */
+function get_expense_limit_summary(PDO $pdo, ?string $yearMonth = null): array
+{
+    $targetMonth = (is_string($yearMonth) && preg_match('/^\d{4}-\d{2}$/', $yearMonth))
+        ? $yearMonth
+        : date('Y-m');
+
+    $stmt = $pdo->prepare(
+        "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+         FROM expenses
+         WHERE DATE_FORMAT(expense_date, '%Y-%m') = ?"
+    );
+    $stmt->execute([$targetMonth]);
+    $row = $stmt->fetch() ?: ['total' => 0, 'cnt' => 0];
+
+    $monthlyTotal = (int) round((float) ($row['total'] ?? 0));
+    $expenseCount = (int) ($row['cnt'] ?? 0);
+    $remaining = max(0, EXPENSE_LIMIT_AMOUNT - $monthlyTotal);
+    $overAmount = max(0, $monthlyTotal - EXPENSE_LIMIT_AMOUNT);
+    $percent = round(($monthlyTotal / EXPENSE_LIMIT_AMOUNT) * 100, 1);
+
+    $status = 'normal';
+    if ($monthlyTotal >= EXPENSE_LIMIT_AMOUNT) {
+        $status = 'exceeded';
+    } elseif ($monthlyTotal >= EXPENSE_WARNING_THRESHOLD) {
+        $status = 'warning';
+    }
+
+    return [
+        'year_month'        => $targetMonth,
+        'month_label'       => format_month_label_id($targetMonth),
+        'monthly_total'     => $monthlyTotal,
+        'expense_count'     => $expenseCount,
+        'limit'             => EXPENSE_LIMIT_AMOUNT,
+        'warning_threshold' => EXPENSE_WARNING_THRESHOLD,
+        'remaining'         => $remaining,
+        'over_amount'       => $overAmount,
+        'percent'           => $percent,
+        'status'            => $status,
+    ];
+}
+
+/**
+ * @return array<string, int>
+ */
+function get_expense_month_totals_map(PDO $pdo): array
+{
+    $rows = $pdo->query(
+        "SELECT DATE_FORMAT(expense_date, '%Y-%m') AS ym, COALESCE(SUM(amount), 0) AS total
+         FROM expenses
+         GROUP BY DATE_FORMAT(expense_date, '%Y-%m')"
+    )->fetchAll();
+
+    $map = [];
+    foreach ($rows as $row) {
+        if (!empty($row['ym'])) {
+            $map[(string) $row['ym']] = (int) round((float) $row['total']);
+        }
+    }
+    return $map;
+}
+

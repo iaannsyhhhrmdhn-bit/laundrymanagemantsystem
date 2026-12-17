@@ -34,6 +34,7 @@ $todayWeightKg = (float) ($weightRow['today_kg'] ?? 0);
 $todaySatuanCount = (float) ($weightRow['today_satuan'] ?? 0);
 
 $todayRevenue = 0;
+$dashboardExpenseAlert = null;
 if ($isKepala) {
     $stmtRev = $pdo->prepare(
         "SELECT COALESCE(SUM(COALESCE(p.amount, o.total_amount)), 0)
@@ -43,6 +44,7 @@ if ($isKepala) {
     );
     $stmtRev->execute([$today]);
     $todayRevenue = (int) $stmtRev->fetchColumn();
+    $dashboardExpenseAlert = get_expense_limit_summary($pdo);
 }
 
 // Data grafik 7 hari terakhir
@@ -129,6 +131,31 @@ require __DIR__ . '/includes/layout_start.php';
       </div>
       <a href="orders.php?cancel_status=Pending" class="px-3.5 py-2 text-xs font-semibold text-amber-900 bg-amber-200 hover:bg-amber-300 rounded-lg whitespace-nowrap self-start sm:self-center">
         Tinjau Pengajuan (<?= $pendingCancelCount ?>)
+      </a>
+    </div>
+  <?php endif; ?>
+
+  <?php if ($isKepala && $dashboardExpenseAlert !== null && $dashboardExpenseAlert['status'] !== 'normal'): ?>
+    <?php $isEx = $dashboardExpenseAlert['status'] === 'exceeded'; ?>
+    <div class="rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 <?= $isEx ? 'bg-rose-50 border-rose-300' : 'bg-amber-50 border-amber-300' ?>" role="alert">
+      <div class="space-y-1">
+        <p class="text-sm font-bold <?= $isEx ? 'text-rose-950' : 'text-amber-950' ?>">
+          <?= $isEx
+              ? 'Peringatan Batas Pengeluaran: Pengeluaran ' . e($dashboardExpenseAlert['month_label']) . ' Mencapai Limit Rp 5.000.000!'
+              : 'Pengingat Batas Pengeluaran: Pengeluaran ' . e($dashboardExpenseAlert['month_label']) . ' Mendekati Limit Rp 5.000.000 (' . e((string) $dashboardExpenseAlert['percent']) . '%)' ?>
+        </p>
+        <p class="text-xs <?= $isEx ? 'text-rose-800' : 'text-amber-800' ?>">
+          Total pengeluaran bulan ini tercatat <strong class="font-mono"><?= e(format_rupiah($dashboardExpenseAlert['monthly_total'])) ?></strong>
+          dari batas limit <strong class="font-mono"><?= e(format_rupiah($dashboardExpenseAlert['limit'])) ?></strong>.
+          <?php if ($isEx): ?>
+            <?= $dashboardExpenseAlert['over_amount'] > 0 ? 'Sudah melebihi batas sebesar ' . e(format_rupiah($dashboardExpenseAlert['over_amount'])) . '.' : 'Sudah tepat mencapai batas maksimal pengeluaran.' ?>
+          <?php else: ?>
+            Sisa anggaran yang tersedia: <?= e(format_rupiah($dashboardExpenseAlert['remaining'])) ?>.
+          <?php endif; ?>
+        </p>
+      </div>
+      <a href="financial_report.php" class="px-4 py-2 text-xs font-semibold text-white rounded-lg whitespace-nowrap self-start sm:self-center <?= $isEx ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-700 hover:bg-amber-800' ?>">
+        Pantau Pengeluaran
       </a>
     </div>
   <?php endif; ?>

@@ -180,6 +180,93 @@ function resolvePeriodRange(
   return { start: monthStart, end: today };
 }
 
+const EXPENSE_LIMIT_AMOUNT = 5_000_000;
+const EXPENSE_WARNING_THRESHOLD = 4_000_000; // 80% dari batas 5 juta
+
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+function formatRupiahServer(amount: number): string {
+  return `Rp ${Math.round(amount).toLocaleString('id-ID')}`;
+}
+
+function formatMonthLabelId(yearMonth: string): string {
+  const [y, m] = yearMonth.split('-');
+  const monthIdx = Number(m) - 1;
+  const monthName = MONTH_NAMES_ID[monthIdx] || m || yearMonth;
+  return `${monthName} ${y || ''}`.trim();
+}
+
+function getExpenseLimitSummary(yearMonth?: string) {
+  const targetMonth = (yearMonth && /^\d{4}-\d{2}$/.test(yearMonth)
+    ? yearMonth
+    : getLocalTodayDate().slice(0, 7)
+  ).slice(0, 7);
+
+  const row = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
+       FROM expenses
+       WHERE substr(expense_date, 1, 7) = ?`
+    )
+    .get(targetMonth) as { total: number; count: number } | undefined;
+
+  const monthlyTotal = Number(row?.total || 0);
+  const expenseCount = Number(row?.count || 0);
+  const remaining = Math.max(0, EXPENSE_LIMIT_AMOUNT - monthlyTotal);
+  const overAmount = Math.max(0, monthlyTotal - EXPENSE_LIMIT_AMOUNT);
+  const percent = Number(((monthlyTotal / EXPENSE_LIMIT_AMOUNT) * 100).toFixed(1));
+  const status: 'normal' | 'warning' | 'exceeded' =
+    monthlyTotal >= EXPENSE_LIMIT_AMOUNT
+      ? 'exceeded'
+      : monthlyTotal >= EXPENSE_WARNING_THRESHOLD
+        ? 'warning'
+        : 'normal';
+
+  return {
+    yearMonth: targetMonth,
+    monthLabel: formatMonthLabelId(targetMonth),
+    monthlyTotal,
+    expenseCount,
+    limit: EXPENSE_LIMIT_AMOUNT,
+    warningThreshold: EXPENSE_WARNING_THRESHOLD,
+    remaining,
+    overAmount,
+    percent,
+    status,
+  };
+}
+
+function getExpenseMonthTotalsMap(): Record<string, number> {
+  const rows = db
+    .prepare(
+      `SELECT substr(expense_date, 1, 7) as ym, COALESCE(SUM(amount), 0) as total
+       FROM expenses
+       GROUP BY substr(expense_date, 1, 7)`
+    )
+    .all() as Array<{ ym: string; total: number }>;
+
+  const result: Record<string, number> = {};
+  for (const row of rows) {
+    if (row.ym) {
+      result[row.ym] = Number(row.total || 0);
+    }
+  }
+  return result;
+}
+
 const ORDER_SELECT_COLUMNS = `
   o.id, o.order_number, o.entry_date, o.estimated_finish_date,
   o.weight_kg, o.price_per_kg, o.total_amount, o.status, o.notes,
@@ -473,8 +560,8 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.user });
 });
 
-// Notifications derived from live status history & active orders
-app.get('/api/notifications', requireAuth, (_req, res) => {
+// Notifications derived from live status history & active orders (+ expense limit alert for Kepala Toko only)
+app.get('/api/notifications', requireAuth, (req: AuthenticatedRequest, res) => {
   const rows = db
     .prepare(
       `SELECT sh.id, sh.order_id, o.order_number,
@@ -488,7 +575,8 @@ app.get('/api/notifications', requireAuth, (_req, res) => {
     )
     .all();
 
-  res.json({ notifications: rows });
+  const expenseAlert = req.user?.role === 'kepala_toko' ? getExpenseLimitSummary() : null;
+  res.json({ notifications: rows, expenseAlert });
 });
 
 // Services list & price management
@@ -702,6 +790,7 @@ app.get('/api/dashboard', requireAuth, (req: AuthenticatedRequest, res) => {
     },
     chartData,
     recentOrders,
+    expenseAlert: isKepalaToko ? getExpenseLimitSummary() : null,
   });
 });
 
@@ -1835,6 +1924,9 @@ app.get('/api/reports/financial', requireAuth, requireRole('kepala_toko'), (req,
 
   const chartData = Array.from(chartMap.values()).sort((a, b) => a.label.localeCompare(b.label));
 
+  const currentMonthSummary = getExpenseLimitSummary();
+  const expenseMonthTotals = getExpenseMonthTotalsMap();
+
   res.json({
     range: { start, end },
     summary: {
@@ -1848,6 +1940,8 @@ app.get('/api/reports/financial', requireAuth, requireRole('kepala_toko'), (req,
     chartData,
     incomes,
     expenses,
+    expenseLimitSummary: currentMonthSummary,
+    expenseMonthTotals,
   });
 });
 
@@ -1872,6 +1966,7 @@ app.post('/api/expenses', requireAuth, requireRole('kepala_toko'), (req: Authent
     return;
   }
 
+  const cleanDate = expenseDate.slice(0, 10);
   const result = db
     .prepare(
       `INSERT INTO expenses (title, category, amount, expense_date, notes, recorded_by)
@@ -1881,7 +1976,7 @@ app.post('/api/expenses', requireAuth, requireRole('kepala_toko'), (req: Authent
       title.trim(),
       category.trim(),
       Math.round(parsedAmount),
-      expenseDate.slice(0, 10),
+      cleanDate,
       typeof notes === 'string' ? notes.trim() : '',
       req.user?.id ?? null
     );
@@ -1889,7 +1984,24 @@ app.post('/api/expenses', requireAuth, requireRole('kepala_toko'), (req: Authent
   const created = db
     .prepare(`SELECT * FROM expenses WHERE id = ?`)
     .get(Number(result.lastInsertRowid));
-  res.status(201).json({ expense: created, message: 'Pengeluaran berhasil dicatat.' });
+
+  const limitSummary = getExpenseLimitSummary(cleanDate.slice(0, 7));
+  let message = `Pengeluaran dicatat! Total pengeluaran ${limitSummary.monthLabel}: ${formatRupiahServer(limitSummary.monthlyTotal)} (${limitSummary.expenseCount} pos) dari batas limit ${formatRupiahServer(limitSummary.limit)} (Sisa ${formatRupiahServer(limitSummary.remaining)}).`;
+  if (limitSummary.status === 'exceeded') {
+    const excessNote =
+      limitSummary.overAmount > 0
+        ? `Melebihi limit sebesar ${formatRupiahServer(limitSummary.overAmount)}.`
+        : 'Sudah tepat mencapai batas limit.';
+    message = `PERINGATAN BATAS PENGELUARAN: Total pengeluaran ${limitSummary.monthLabel} mencapai ${formatRupiahServer(limitSummary.monthlyTotal)} (${limitSummary.expenseCount} pos) dengan batas limit ${formatRupiahServer(limitSummary.limit)}. ${excessNote}`;
+  } else if (limitSummary.status === 'warning') {
+    message = `Pengingat Pengeluaran (${limitSummary.percent}%): Total pengeluaran ${limitSummary.monthLabel} kini ${formatRupiahServer(limitSummary.monthlyTotal)} (${limitSummary.expenseCount} pos) dari batas limit ${formatRupiahServer(limitSummary.limit)} (Sisa ${formatRupiahServer(limitSummary.remaining)}).`;
+  }
+
+  res.status(201).json({
+    expense: created,
+    message,
+    expenseLimitSummary: limitSummary,
+  });
 });
 
 app.delete('/api/expenses/:id', requireAuth, requireRole('kepala_toko'), (req, res) => {
@@ -1905,7 +2017,11 @@ app.delete('/api/expenses/:id', requireAuth, requireRole('kepala_toko'), (req, r
     return;
   }
 
-  res.json({ message: 'Data pengeluaran berhasil dihapus.' });
+  const limitSummary = getExpenseLimitSummary();
+  res.json({
+    message: 'Data pengeluaran berhasil dihapus.',
+    expenseLimitSummary: limitSummary,
+  });
 });
 
 // JSON fallback for unknown /api routes

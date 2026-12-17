@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  CheckCircle2,
   FileSpreadsheet,
   FileText,
+  Info,
   Plus,
   Trash2,
   TrendingUp,
@@ -21,7 +24,7 @@ import {
 } from 'recharts';
 import { PaymentStatusBadge } from '../components/StatusBadge';
 import { apiFetch } from '../services/api';
-import type { FinancialReportResponse } from '../types/laundry';
+import type { ExpenseLimitSummary, FinancialReportResponse } from '../types/laundry';
 import { exportFinancialExcel, exportFinancialPdf } from '../utils/exportReports';
 import {
   formatDateOnly,
@@ -33,6 +36,7 @@ import {
 interface FinancialReportPageProps {
   token: string;
   onSuccess: (msg: string) => void;
+  onWarning?: (msg: string) => void;
   onError: (msg: string) => void;
 }
 
@@ -54,9 +58,34 @@ const EXPENSE_CATEGORIES = [
   'Operasional Lainnya',
 ];
 
+const EXPENSE_LIMIT_AMOUNT = 5_000_000;
+const EXPENSE_WARNING_THRESHOLD = 4_000_000;
+
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+function formatMonthLabel(yearMonth: string): string {
+  const [y, m] = yearMonth.split('-');
+  const idx = Number(m) - 1;
+  return `${MONTH_NAMES_ID[idx] || m || yearMonth} ${y || ''}`.trim();
+}
+
 export function FinancialReportPage({
   token,
   onSuccess,
+  onWarning,
   onError,
 }: FinancialReportPageProps) {
   const [period, setPeriod] = useState<FinPeriod>('monthly');
@@ -77,6 +106,10 @@ export function FinancialReportPage({
   const [expDate, setExpDate] = useState(() => getTodayInputDate());
   const [expNotes, setExpNotes] = useState('');
   const [savingExp, setSavingExp] = useState(false);
+  const [lastExpenseNotice, setLastExpenseNotice] = useState<{
+    message: string;
+    status: ExpenseLimitSummary['status'];
+  } | null>(null);
 
   const loadReport = () => {
     setLoading(true);
@@ -112,7 +145,10 @@ export function FinancialReportPage({
 
     setSavingExp(true);
     try {
-      const res = await apiFetch<{ message: string }>('/api/expenses', token, {
+      const res = await apiFetch<{
+        message: string;
+        expenseLimitSummary?: ExpenseLimitSummary;
+      }>('/api/expenses', token, {
         method: 'POST',
         body: JSON.stringify({
           title: expTitle.trim(),
@@ -125,7 +161,13 @@ export function FinancialReportPage({
       setExpTitle('');
       setExpAmount('');
       setExpNotes('');
-      onSuccess(res.message);
+      const nextStatus = res.expenseLimitSummary?.status ?? 'normal';
+      setLastExpenseNotice({ message: res.message, status: nextStatus });
+      if (nextStatus !== 'normal' && onWarning) {
+        onWarning(res.message);
+      } else {
+        onSuccess(res.message);
+      }
       loadReport();
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Gagal mencatat pengeluaran.');
@@ -178,6 +220,28 @@ export function FinancialReportPage({
   };
 
   const isProfit = (report?.summary.netProfit ?? 0) >= 0;
+
+  // Live expense limit calculation for the selected expense date's month
+  const limitSummary = report?.expenseLimitSummary;
+  const selectedYearMonth = (expDate || getTodayInputDate()).slice(0, 7);
+  const selectedMonthLabel = formatMonthLabel(selectedYearMonth);
+  const baseMonthTotal =
+    report?.expenseMonthTotals?.[selectedYearMonth] ??
+    (limitSummary && limitSummary.yearMonth === selectedYearMonth ? limitSummary.monthlyTotal : 0);
+  const parsedInputAmount =
+    expAmount.trim() !== '' && Number.isFinite(Number(expAmount)) && Number(expAmount) > 0
+      ? Math.round(Number(expAmount))
+      : 0;
+  const projectedMonthTotal = baseMonthTotal + parsedInputAmount;
+  const projectedRemaining = Math.max(0, EXPENSE_LIMIT_AMOUNT - projectedMonthTotal);
+  const projectedOver = Math.max(0, projectedMonthTotal - EXPENSE_LIMIT_AMOUNT);
+  const projectedPercent = Number(((projectedMonthTotal / EXPENSE_LIMIT_AMOUNT) * 100).toFixed(1));
+  const projectedStatus: ExpenseLimitSummary['status'] =
+    projectedMonthTotal >= EXPENSE_LIMIT_AMOUNT
+      ? 'exceeded'
+      : projectedMonthTotal >= EXPENSE_WARNING_THRESHOLD
+        ? 'warning'
+        : 'normal';
 
   return (
     <div className="space-y-6">
@@ -256,6 +320,113 @@ export function FinancialReportPage({
           )
         )}
       </div>
+
+      {/* Monthly Expense Limit Monitor & Reminder Banner (Limit Rp 5.000.000) */}
+      {limitSummary && (
+        <div
+          className={`rounded-xl border p-4 sm:p-5 space-y-3 ${
+            limitSummary.status === 'exceeded'
+              ? 'bg-rose-50 border-rose-300'
+              : limitSummary.status === 'warning'
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-white border-slate-200'
+          }`}
+          role={limitSummary.status !== 'normal' ? 'alert' : undefined}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div
+                className={`p-2 rounded-lg shrink-0 ${
+                  limitSummary.status === 'exceeded'
+                    ? 'bg-rose-100 text-rose-700'
+                    : limitSummary.status === 'warning'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-blue-50 text-blue-600'
+                }`}
+              >
+                {limitSummary.status === 'normal' ? (
+                  <CheckCircle2 className="w-5 h-5" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5" />
+                )}
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    className={`font-display text-sm sm:text-base font-bold ${
+                      limitSummary.status === 'exceeded'
+                        ? 'text-rose-950'
+                        : limitSummary.status === 'warning'
+                          ? 'text-amber-950'
+                          : 'text-slate-900'
+                    }`}
+                  >
+                    {limitSummary.status === 'exceeded'
+                      ? `Peringatan: Pengeluaran ${limitSummary.monthLabel} Sudah Mencapai/Melebihi Batas Limit!`
+                      : limitSummary.status === 'warning'
+                        ? `Pengingat: Pengeluaran ${limitSummary.monthLabel} Mendekati Batas Limit`
+                        : `Monitor Batas Pengeluaran (${limitSummary.monthLabel})`}
+                  </h2>
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${
+                      limitSummary.status === 'exceeded'
+                        ? 'bg-rose-200 text-rose-900'
+                        : limitSummary.status === 'warning'
+                          ? 'bg-amber-200 text-amber-900'
+                          : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {limitSummary.percent}% dari Limit
+                  </span>
+                </div>
+                <p
+                  className={`text-xs mt-1 ${
+                    limitSummary.status === 'exceeded'
+                      ? 'text-rose-800'
+                      : limitSummary.status === 'warning'
+                        ? 'text-amber-800'
+                        : 'text-slate-600'
+                  }`}
+                >
+                  Total pengeluaran bulan ini:{' '}
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatRupiah(limitSummary.monthlyTotal)}
+                  </span>{' '}
+                  ({limitSummary.expenseCount} pos) · Batas Limit:{' '}
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatRupiah(limitSummary.limit)}
+                  </span>
+                  {' · '}
+                  {limitSummary.status === 'exceeded'
+                    ? limitSummary.overAmount > 0
+                      ? `Melebihi batas ${formatRupiah(limitSummary.overAmount)}. Segera evaluasi biaya operasional.`
+                      : 'Tepat mencapai batas limit bulanan. Harap antisipasi pengeluaran berikutnya.'
+                    : `Sisa batas aman: ${formatRupiah(limitSummary.remaining)}`}
+                </p>
+              </div>
+            </div>
+            <div className="text-left sm:text-right shrink-0">
+              <p className="text-[11px] text-slate-500">Batas Limit Pengeluaran</p>
+              <p className="text-base font-bold font-mono tabular-nums text-slate-900">
+                {formatRupiah(limitSummary.limit)}
+              </p>
+            </div>
+          </div>
+
+          <div className="w-full h-2.5 bg-slate-200/80 rounded-full overflow-hidden">
+            <div
+              className={`h-full transition-all duration-300 rounded-full ${
+                limitSummary.status === 'exceeded'
+                  ? 'bg-rose-600'
+                  : limitSummary.status === 'warning'
+                    ? 'bg-amber-500'
+                    : 'bg-blue-600'
+              }`}
+              style={{ width: `${Math.min(100, Math.max(0, limitSummary.percent))}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Financial Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -453,6 +624,119 @@ export function FinancialReportPage({
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
+
+          {/* Live Notifikasi Jumlah Pengeluaran & Batas Limit Rp 5.000.000 saat menulis pengeluaran */}
+          <div
+            className={`rounded-xl border p-3.5 space-y-2 transition-colors ${
+              projectedStatus === 'exceeded'
+                ? 'bg-rose-50 border-rose-300 text-rose-900'
+                : projectedStatus === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-800'
+            }`}
+            aria-live="polite"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                {projectedStatus === 'normal' ? (
+                  <Info className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                ) : (
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      projectedStatus === 'exceeded' ? 'text-rose-600' : 'text-amber-600'
+                    }`}
+                  />
+                )}
+                <span>
+                  {projectedStatus === 'exceeded'
+                    ? 'Peringatan: Melebihi Batas 5 Juta!'
+                    : projectedStatus === 'warning'
+                      ? 'Pengingat: Mendekati Batas 5 Juta'
+                      : 'Info Jumlah & Batas Pengeluaran'}
+                </span>
+              </span>
+              <span className="font-mono text-[11px] font-bold tabular-nums">
+                {projectedPercent}%
+              </span>
+            </div>
+
+            <div className="space-y-1 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-600">Total bulan {selectedMonthLabel}:</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatRupiah(baseMonthTotal)}
+                </span>
+              </div>
+              {parsedInputAmount > 0 && (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Nominal sedang ditulis:</span>
+                    <span className="font-mono font-semibold tabular-nums text-blue-700">
+                      + {formatRupiah(parsedInputAmount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                    <span className="font-semibold">Proyeksi total setelah simpan:</span>
+                    <span className="font-mono font-bold tabular-nums">
+                      {formatRupiah(projectedMonthTotal)}
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                <span className="font-medium">Batas Limit Pengeluaran:</span>
+                <span className="font-mono font-bold tabular-nums">
+                  {formatRupiah(EXPENSE_LIMIT_AMOUNT)}
+                </span>
+              </div>
+            </div>
+
+            <div className="w-full h-1.5 bg-white/80 rounded-full overflow-hidden border border-slate-200/60">
+              <div
+                className={`h-full transition-all duration-200 rounded-full ${
+                  projectedStatus === 'exceeded'
+                    ? 'bg-rose-600'
+                    : projectedStatus === 'warning'
+                      ? 'bg-amber-500'
+                      : 'bg-blue-600'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(0, projectedPercent))}%` }}
+              />
+            </div>
+
+            <p className="text-[11px] leading-snug">
+              {projectedStatus === 'exceeded'
+                ? projectedOver > 0
+                  ? `Pengeluaran ini akan membuat total melampaui batas limit Rp 5.000.000 sebesar ${formatRupiah(projectedOver)}.`
+                  : 'Total pengeluaran akan tepat mencapai batas maksimal Rp 5.000.000.'
+                : projectedStatus === 'warning'
+                  ? `Hati-hati, sisa batas pengeluaran bulan ini tinggal ${formatRupiah(projectedRemaining)}.`
+                  : `Sisa batas limit bulan ${selectedMonthLabel}: ${formatRupiah(projectedRemaining)}.`}
+            </p>
+          </div>
+
+          {lastExpenseNotice && (
+            <div
+              className={`rounded-lg border px-3 py-2.5 text-xs flex items-start justify-between gap-2 ${
+                lastExpenseNotice.status === 'exceeded'
+                  ? 'bg-rose-50 border-rose-300 text-rose-900'
+                  : lastExpenseNotice.status === 'warning'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              }`}
+              role="status"
+            >
+              <span className="leading-snug font-medium">{lastExpenseNotice.message}</span>
+              <button
+                type="button"
+                onClick={() => setLastExpenseNotice(null)}
+                className="text-xs font-bold opacity-60 hover:opacity-100 px-1 shrink-0"
+                aria-label="Tutup pemberitahuan"
+              >
+                ✕
+              </button>
+            </div>
+          )}
 
           <button
             type="submit"

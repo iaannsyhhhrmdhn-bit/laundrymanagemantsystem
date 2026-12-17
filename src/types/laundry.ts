@@ -93,6 +93,21 @@ export interface StatusHistoryItem {
   changed_at: string;
 }
 
+export type ExpenseLimitAlertStatus = 'normal' | 'warning' | 'exceeded';
+
+export interface ExpenseLimitSummary {
+  yearMonth: string;
+  monthLabel: string;
+  monthlyTotal: number;
+  expenseCount: number;
+  limit: number;
+  warningThreshold: number;
+  remaining: number;
+  overAmount: number;
+  percent: number;
+  status: ExpenseLimitAlertStatus;
+}
+
 export interface NotificationItem {
   id: number;
   order_id: number;
@@ -103,6 +118,11 @@ export interface NotificationItem {
   changed_by_name: string;
   notes: string;
   changed_at: string;
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationItem[];
+  expenseAlert: ExpenseLimitSummary | null;
 }
 
 export interface DashboardResponse {
@@ -126,6 +146,7 @@ export interface DashboardResponse {
     revenue?: number;
   }>;
   recentOrders: Order[];
+  expenseAlert?: ExpenseLimitSummary | null;
 }
 
 export interface OperationalReportResponse {
@@ -187,4 +208,6 @@ export interface FinancialReportResponse {
   }>;
   incomes: FinancialIncome[];
   expenses: Expense[];
+  expenseLimitSummary: ExpenseLimitSummary;
+  expenseMonthTotals: Record<string, number>;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   Bell,
   ClipboardList,
@@ -26,8 +27,15 @@ import { OperationalReportPage } from './pages/OperationalReportPage';
 import { OrderStatusPage } from './pages/OrderStatusPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { apiFetch } from './services/api';
-import type { NotificationItem, Order, PageId, User } from './types/laundry';
-import { formatDateTime } from './utils/format';
+import type {
+  ExpenseLimitSummary,
+  NotificationItem,
+  NotificationsResponse,
+  Order,
+  PageId,
+  User,
+} from './types/laundry';
+import { formatDateTime, formatRupiah } from './utils/format';
 
 interface NavItem {
   id: PageId;
@@ -92,11 +100,12 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [expenseAlert, setExpenseAlert] = useState<ExpenseLimitSummary | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [lastSeenNotifId, setLastSeenNotifId] = useState<number>(0);
   const notifRef = useRef<HTMLDivElement>(null);
 
-  const addToast = useCallback((type: 'success' | 'error', message: string) => {
+  const addToast = useCallback((type: 'success' | 'error' | 'warning', message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => {
       if (prev.some((t) => t.type === type && t.message === message)) {
@@ -106,18 +115,22 @@ export default function App() {
     });
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, type === 'warning' ? 7500 : 4500);
   }, []);
 
   const showSuccess = useCallback((msg: string) => addToast('success', msg), [addToast]);
+  const showWarning = useCallback((msg: string) => addToast('warning', msg), [addToast]);
   const showError = useCallback((msg: string) => addToast('error', msg), [addToast]);
 
   const loadNotifications = useCallback(() => {
     if (!token) return;
-    apiFetch<{ notifications: NotificationItem[] }>('/api/notifications', token, {
+    apiFetch<NotificationsResponse>('/api/notifications', token, {
       silentAuthError: true,
     })
-      .then((res) => setNotifications(res.notifications))
+      .then((res) => {
+        setNotifications(res.notifications);
+        setExpenseAlert(res.expenseAlert ?? null);
+      })
       .catch(() => {});
   }, [token]);
 
@@ -198,6 +211,7 @@ export default function App() {
   const handleLogout = () => {
     setToken(null);
     setUser(null);
+    setExpenseAlert(null);
     setSelectedOrderId(null);
     setNotifOpen(false);
     setSidebarOpen(false);
@@ -235,7 +249,10 @@ export default function App() {
 
   const allowedNavItems = NAV_ITEMS.filter((item) => item.roles.includes(user.role));
   const currentNav = allowedNavItems.find((item) => item.id === activePage) ?? allowedNavItems[0];
-  const unreadCount = notifications.filter((n) => n.id > lastSeenNotifId).length;
+  const hasExpenseWarning =
+    user.role === 'kepala_toko' && expenseAlert !== null && expenseAlert.status !== 'normal';
+  const unreadCount =
+    notifications.filter((n) => n.id > lastSeenNotifId).length + (hasExpenseWarning ? 1 : 0);
   const roleDisplay = user.role === 'kepala_toko' ? 'Kepala Toko' : 'Tukang Gosok / Pegawai';
 
   return (
@@ -380,7 +397,15 @@ export default function App() {
               >
                 <Bell className="w-5 h-5" />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  <span
+                    className={`absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center tabular-nums ${
+                      expenseAlert?.status === 'exceeded'
+                        ? 'bg-rose-600'
+                        : expenseAlert?.status === 'warning'
+                          ? 'bg-amber-600'
+                          : 'bg-blue-600'
+                    }`}
+                  >
                     {unreadCount > 9 ? '9+' : unreadCount}
                   </span>
                 )}
@@ -396,6 +421,71 @@ export default function App() {
                       {notifications.length} aktivitas
                     </span>
                   </div>
+                  {user.role === 'kepala_toko' && expenseAlert && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        handleNavigate('financial-report');
+                      }}
+                      className={`w-full text-left px-4 py-3 border-b transition-colors space-y-1.5 ${
+                        expenseAlert.status === 'exceeded'
+                          ? 'bg-rose-50 hover:bg-rose-100/80 border-rose-200'
+                          : expenseAlert.status === 'warning'
+                            ? 'bg-amber-50 hover:bg-amber-100/80 border-amber-200'
+                            : 'bg-blue-50/50 hover:bg-blue-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                            expenseAlert.status === 'exceeded'
+                              ? 'text-rose-800'
+                              : expenseAlert.status === 'warning'
+                                ? 'text-amber-900'
+                                : 'text-blue-800'
+                          }`}
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {expenseAlert.status === 'exceeded'
+                              ? 'Limit Pengeluaran 5 Juta Tercapai!'
+                              : expenseAlert.status === 'warning'
+                                ? 'Pengingat Batas Pengeluaran'
+                                : 'Monitor Batas Pengeluaran'}
+                          </span>
+                        </span>
+                        <span
+                          className={`text-[11px] font-mono font-bold tabular-nums ${
+                            expenseAlert.status === 'exceeded'
+                              ? 'text-rose-700'
+                              : expenseAlert.status === 'warning'
+                                ? 'text-amber-800'
+                                : 'text-blue-700'
+                          }`}
+                        >
+                          {expenseAlert.percent}%
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-700 tabular-nums">
+                        Total {expenseAlert.monthLabel}:{' '}
+                        <span className="font-mono font-semibold text-slate-900">
+                          {formatRupiah(expenseAlert.monthlyTotal)}
+                        </span>{' '}
+                        / Limit{' '}
+                        <span className="font-mono font-semibold">
+                          {formatRupiah(expenseAlert.limit)}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {expenseAlert.status === 'exceeded'
+                          ? expenseAlert.overAmount > 0
+                            ? `Melebihi limit ${formatRupiah(expenseAlert.overAmount)}. Klik untuk tinjau.`
+                            : 'Mencapai batas maksimal bulan ini. Klik untuk tinjau.'
+                          : `Sisa anggaran bulan ini: ${formatRupiah(expenseAlert.remaining)}. Klik untuk kelola.`}
+                      </p>
+                    </button>
+                  )}
                   <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                     {notifications.length === 0 ? (
                       <p className="p-6 text-center text-xs text-slate-500">
@@ -532,6 +622,10 @@ export default function App() {
               token={token}
               onSuccess={(msg) => {
                 showSuccess(msg);
+                setRefreshTick((t) => t + 1);
+              }}
+              onWarning={(msg) => {
+                showWarning(msg);
                 setRefreshTick((t) => t + 1);
               }}
               onError={showError}
